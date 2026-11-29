@@ -1,5 +1,19 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import type { PreviewBrowser, PreviewBrowserOptions } from "./index.js";
+import type {
+  OpenSessionOptions,
+  PreviewBrowser,
+  PreviewBrowserOptions,
+} from "./index.js";
+
+export type HttpWorkspaceOptions = Pick<
+  OpenSessionOptions,
+  | "viewport"
+  | "timeoutMs"
+  | "viewerTimeoutMs"
+  | "restore"
+  | "isolation"
+  | "metadata"
+>;
 
 export type PreviewHttpHandlerOptions = (
   | { token: string; allowUnauthenticated?: boolean }

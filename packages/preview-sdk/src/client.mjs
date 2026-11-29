@@ -182,7 +182,34 @@ export class RemotePreviewSession {
     this.path = "/sessions/" + encodeURIComponent(id);
   }
 
+  tab(tabId) {
+    const tab = new RemotePreviewSession(this.client, this.id, this.key);
+    tab.tabId = tabId;
+    return tab;
+  }
+  createTabGroup(name, options = {}) {
+    return this.post("groups", { name, ...options });
+  }
+  listTabGroups() {
+    return this.client.request(this.path + "/groups");
+  }
+  closeTabGroup(id) {
+    return this.client.request(
+      this.path + "/groups/" + encodeURIComponent(id),
+      "DELETE",
+    );
+  }
+  saveState() {
+    return this.post("save-state");
+  }
+  setMetadata(metadata) {
+    return this.post("metadata", { metadata });
+  }
+  parallel(tasks, options) {
+    return this.post("parallel", { tasks, ...options });
+  }
   post(path, body = {}) {
+    if (this.tabId !== undefined) body = { ...body, tabId: this.tabId };
     const opTimeout = body.timeoutMs;
     let timeoutMs = this.client.timeoutMs;
     if (opTimeout === 0) timeoutMs = 0;
@@ -192,8 +219,10 @@ export class RemotePreviewSession {
       timeoutMs,
     });
   }
-  status() {
-    return this.client.request(this.path);
+  status({ tabId = this.tabId } = {}) {
+    return this.client.request(
+      this.path + (tabId ? "?tabId=" + encodeURIComponent(tabId) : ""),
+    );
   }
   snapshot(opts) {
     return this.post("snapshot", opts);
@@ -310,34 +339,40 @@ export class RemotePreviewSession {
       opts,
     );
   }
-  handoff() {
-    return this.post("handoff");
+  handoff(opts) {
+    return this.post("handoff", opts);
   }
-  resume() {
-    return this.post("resume");
+  resume(opts) {
+    return this.post("resume", opts);
   }
-  view(after, viewer) {
-    return this.post("viewer/view", { after, viewer });
+  view(after, viewer, opts) {
+    return this.post("viewer/view", { ...opts, after, viewer });
   }
-  take(viewer) {
-    return this.post("viewer/take", { viewer });
+  take(viewer, opts) {
+    return this.post("viewer/take", { ...opts, viewer });
   }
-  release(viewer) {
-    return this.post("viewer/release", { viewer });
+  release(viewer, opts) {
+    return this.post("viewer/release", { ...opts, viewer });
   }
-  input(viewer, event) {
-    return this.post("viewer/input", { viewer, event });
+  input(viewer, event, opts) {
+    return this.post("viewer/input", { ...opts, viewer, event });
   }
   close() {
     return this.client.close(this.id);
   }
 
-  async *subscribe({ frames = false, viewer, signal } = {}) {
+  async *subscribe({
+    frames = false,
+    viewer,
+    signal,
+    tabId = this.tabId,
+  } = {}) {
     const controller = new AbortController();
     const connection = signal
       ? AbortSignal.any([signal, controller.signal])
       : controller.signal;
     const query = new URLSearchParams();
+    if (tabId) query.set("tabId", tabId);
     if (frames) query.set("frames", "1");
     if (viewer) query.set("viewer", viewer);
     const suffix = query.size ? "?" + query : "";

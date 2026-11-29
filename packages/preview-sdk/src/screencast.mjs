@@ -6,7 +6,6 @@ export class Screencast {
   #size;
   #timer;
   #until = 0;
-  #sequence = 0;
   #closed = false;
   frame = null;
 
@@ -73,7 +72,11 @@ export class Screencast {
         this.#closed
       )
         return;
-      this.frame = { sequence: ++this.#sequence, jpeg: data };
+      this.frame = {
+        sequence: ++session.workspace.frameSequence,
+        jpeg: data,
+        tabId: session.activeTabId,
+      };
       session.emit("frame", this.frame);
     });
     const { quality = 65, everyNthFrame = 1 } =

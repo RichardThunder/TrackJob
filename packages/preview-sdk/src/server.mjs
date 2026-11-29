@@ -292,16 +292,26 @@ function makeHandler(
           return send(res, 200, {
             sessions: await Promise.all(browser.list().map((s) => s.status())),
           });
-        const { key, viewport, timeoutMs, viewerTimeoutMs } = await readBody(
-          req,
-          maxBodyBytes,
-        );
+        const {
+          key,
+          viewport,
+          timeoutMs,
+          viewerTimeoutMs,
+          isolation,
+          restore,
+          metadata,
+        } = await readBody(req, maxBodyBytes);
         if (typeof key !== "string" || !key.trim())
           throw new BrowserInvalidInputError("Expected non-empty session key");
         const options = Object.fromEntries(
-          Object.entries({ viewport, timeoutMs, viewerTimeoutMs }).filter(
-            ([, v]) => v !== undefined,
-          ),
+          Object.entries({
+            viewport,
+            timeoutMs,
+            viewerTimeoutMs,
+            isolation,
+            restore,
+            metadata,
+          }).filter(([, v]) => v !== undefined),
         );
         const session = await browser.open(key, options);
         return send(res, 201, { session: await session.status() });
@@ -311,14 +321,25 @@ function makeHandler(
       if (!s) throw new BrowserSessionNotFoundError(id);
       if (parts.length === 2 || (parts.length === 3 && action === "status")) {
         expect(...(action ? ["GET"] : ["GET", "DELETE"]));
-        if (method === "GET") return send(res, 200, await s.status());
+        if (method === "GET")
+          return send(
+            res,
+            200,
+            await s.status({ tabId: searchParams.get("tabId") ?? undefined }),
+          );
         await s.close();
         return send(res, 200, { ok: true });
       }
       const body = () => readBody(req, maxBodyBytes);
       if (action === "events" && parts.length === 3) {
         expect("GET");
-        return await streamEvents(req, res, s, searchParams, sseHeartbeatMs);
+        return await streamEvents(
+          req,
+          res,
+          searchParams.has("tabId") ? s.tab(searchParams.get("tabId")) : s,
+          searchParams,
+          sseHeartbeatMs,
+        );
       }
       if (action === "tabs") {
         if (parts.length === 3) {
@@ -348,10 +369,34 @@ function makeHandler(
           });
         }
       }
+      if (action === "groups" && parts.length === 3) {
+        expect("GET", "POST");
+        if (method === "GET") return send(res, 200, s.listTabGroups());
+        const { name, isolated } = await body();
+        return send(res, 201, await s.createTabGroup(name, { isolated }));
+      }
+      if (action === "groups" && parts.length === 4) {
+        expect("DELETE");
+        await s.closeTabGroup(decode(rawTab));
+        return send(res, 200, { ok: true });
+      }
+      if (
+        parts.length === 3 &&
+        ["save-state", "metadata", "parallel"].includes(action)
+      ) {
+        expect("POST");
+        const data = await body();
+        if (action === "parallel")
+          return send(res, 200, await s.parallel(data.tasks, data));
+        if (action === "metadata") await s.setMetadata(data.metadata);
+        else await s.saveState();
+        return send(res, 200, { ok: true });
+      }
       const command = commands.get(parts.slice(2).join("/"));
       if (!command) fail("NOT_FOUND", "Route not found");
       expect("POST");
-      send(res, 200, await command(s, await body()));
+      const { tabId = searchParams.get("tabId"), ...params } = await body();
+      send(res, 200, await command(tabId == null ? s : s.tab(tabId), params));
     } catch (err) {
       if (res.destroyed || res.headersSent) return res.end();
       const code =

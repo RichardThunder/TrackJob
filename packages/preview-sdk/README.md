@@ -1,6 +1,6 @@
 # TrackJob Preview SDK
 
-Embed a Chromium session that an automation runner and a human can operate in turn. Both see the same active tab, including unsubmitted form values. Each session key has a persistent Chromium profile on disk. Live sessions, viewer leases and snapshot references belong to the running process.
+Embed a Chromium session that an automation runner and a human can operate in turn. Both see the same active tab, including unsubmitted form values. Each workspace key has its own checkpoint directory and uses a dedicated Chromium profile by default. Live sessions, viewer leases and snapshot references belong to the running process.
 
 | Entry point | Use it for |
 | --- | --- |
@@ -82,6 +82,32 @@ try {
 }
 ```
 
+### Workspaces, groups and checkpoints
+
+Choose `isolation: "profile"` for a dedicated persistent Chromium profile or `"context"` for a workspace in a shared Chromium process. Set the default on `PreviewBrowser` or choose it per `openWorkspace(key, options)`. Each workspace starts with a default group. Named groups share its primary login unless you request an isolated group.
+
+```js
+const ws = await browser.openWorkspace("customers", { isolation: "context" });
+const primary = ws.activeTabId;
+const group = await ws.createTabGroup("Second account", { isolated: true });
+const second = await ws.newTab(url, { groupId: group.groupId });
+await ws.parallel([primary, second].map(tabId => ({
+  tabId, method: "navigate", args: [url],
+})), { maxConcurrency: 2 });
+await ws.take("reviewer", { tabId: primary });
+await ws.tab(second).fill("#name", "Second account draft");
+await ws.setMetadata({ project: "customers" });
+await ws.saveState();
+```
+
+Automation and viewer calls accept a final options argument with `tabId`. The tab handle targets the same queue without selecting the page. Each tab has independent ownership, lease, events, references, diagnostics and screencast. Untargeted calls and `session.control` follow the active tab. Batches return results in input order, use four workers by default and return null for navigation. Supported operations are navigate, reload, act, click, fill, press, evaluate, waitFor and snapshot. Use string expressions for HTTP evaluation.
+
+`listTabGroups()` returns group membership. `closeTabGroup(id)` closes the group's tabs and storage context. `listWorkspaces()` lists live sessions and `getWorkspace(idOrKey)` retrieves one. `deleteWorkspace(key)` closes the workspace and removes its files. `cloneWorkspace(sourceKey, targetKey)` opens an independent context-mode workspace from the source checkpoint, including when the source uses a native profile. The target key must be new.
+
+Checkpoints live under `profileRoot/sha256(key)/checkpoint.json`. Structural edits schedule a save, explicit saves flush immediately, and closing a workspace flushes before closing Chromium. Each manifest references private storage files containing cookies, local storage and IndexedDB. Reopening restores tab IDs, group membership, active tab, viewport, color scheme, metadata, and each document's session storage, basic form values and scroll position. Restoration navigates to saved URLs. Password and file inputs are excluded. Pass `restore: false` to skip the checkpoint on open. Native profile data persists independently. Use one SDK host per profile root.
+
+Remote sessions expose the same group and batch APIs. Under `/sessions/:id`, use GET or POST `groups`, DELETE `groups/:groupId`, or POST `metadata`, `save-state` and `parallel`. Command bodies accept `tabId`, and status and SSE requests accept a `tabId` query parameter. Use `session.tab(id).subscribe({frames:true})` for a single tab's stream.
+
 ### Browser and automation API
 
 Construct `PreviewBrowser({ profileRoot, ...options })`. `open(key, overrides?)` creates or reuses a live session for the key, including concurrent opens. Launch settings apply when creating a session. `get(id)` and `getByKey(key)` return a session or undefined, and `list()` returns live session objects. `close(id)` closes one session. `close()` drains opens, closes all sessions and prevents further opens.
@@ -89,7 +115,7 @@ Construct `PreviewBrowser({ profileRoot, ...options })`. `open(key, overrides?)`
 | Option | Meaning |
 | --- | --- |
 | profileRoot | Required directory for per-key persistent profiles. |
-| launchOptions | Passed to Playwright's persistent Chromium context launch. |
+| launchOptions | Used for Chromium launch. Context-mode workspaces share the engine launched on the first open. |
 | viewport | Preset name, dimensions, or an object combining preset, dimensions and orientation. |
 | timeoutMs | Default operation budget, 20,000 ms. Zero disables the deadline. |
 | viewerTimeoutMs | Lease duration, 25,000 ms by default. Valid range 1–2,147,483,647 ms. |
@@ -189,7 +215,7 @@ Unstructured HTTP failures (for example, a proxy error page) produce PreviewSdkE
 - Use a strong Bearer token, TLS for remote connections, and a trusted gateway for user authentication and session-level authorization. A holder of the server token can list and operate sessions. Viewer IDs identify controllers. Only enable allowUnauthenticated for an isolated, trusted endpoint.
 - Configure allowedOrigins and/or urlPolicy on the host for explicit SDK navigation. Page scripts, links, redirects, subresources, evaluation and raw Playwright callbacks require separate network and process isolation when content or callers are untrusted.
 - Set uploadRoot to a dedicated directory. The SDK resolves the root and each upload using realpath and checks that each resolved file is regular and inside the root. Without uploadRoot, upload paths use the host process's filesystem access.
-- The HTTP open route only forwards viewport and timeouts. Configure launchOptions on the trusted host. The HTTP screenshot route ignores savePath and returns bytes. Protect profiles and filesystem access using OS permissions.
+- The HTTP open route accepts viewport, timeouts, isolation, restore and metadata. Configure launchOptions on the trusted host. The HTTP screenshot route ignores savePath and returns bytes. Protect profiles and filesystem access using OS permissions.
 - Configure corsOrigin to the specific trusted viewer origin for cross-origin browser access. CORS controls browser response access. Authenticate requests independently. Protect SSE streams and screenshot data with the same credentials as control commands.
 
 ### Examples and tests

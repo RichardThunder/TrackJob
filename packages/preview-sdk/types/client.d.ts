@@ -1,11 +1,14 @@
 import type {
+  TabGroup,
+  Metadata,
+  TabTarget,
+  BatchTask,
   PreviewSession,
   PreviewSdkError,
   SessionStatus,
   SessionEvents,
   HistoryOptions,
   NavigateOptions,
-  OpenSessionOptions,
   ActionControlOptions,
   WaitForConditions,
   EvaluateOptions,
@@ -15,6 +18,7 @@ import type {
   TabInfo,
   ViewerInputEvent,
 } from "./index.js";
+import type { HttpWorkspaceOptions } from "./server.js";
 import type { Buffer } from "node:buffer";
 export {
   PreviewSdkError,
@@ -45,7 +49,7 @@ export interface PreviewClientRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
 }
-export interface SubscribeOptions {
+export interface SubscribeOptions extends TabTarget {
   frames?: boolean;
   viewer?: string;
   signal?: AbortSignal;
@@ -89,10 +93,7 @@ export class PreviewClient {
   health(): Promise<Ok>;
   open(
     key: string,
-    options?: Pick<
-      OpenSessionOptions,
-      "viewport" | "timeoutMs" | "viewerTimeoutMs"
-    >,
+    options?: HttpWorkspaceOptions,
   ): Promise<RemotePreviewSession>;
   list(): Promise<SessionStatus[]>;
   session(id: string): RemotePreviewSession;
@@ -120,6 +121,19 @@ export interface RemotePreviewSession
   > {}
 type RemoteScreenshotOptions = ScreenshotOptions & { savePath?: never };
 export class RemotePreviewSession {
+  tab(id: string): RemotePreviewSession;
+  setMetadata(value: Metadata): Promise<Ok>;
+  createTabGroup(
+    name: string,
+    options?: { isolated?: boolean },
+  ): Promise<TabGroup>;
+  listTabGroups(): Promise<TabGroup[]>;
+  closeTabGroup(id: string): Promise<Ok>;
+  saveState(): Promise<Ok>;
+  parallel(
+    tasks: BatchTask[],
+    options?: { maxConcurrency?: number },
+  ): Promise<unknown[]>;
   constructor(client: PreviewClient, id: string, key?: string);
   client: PreviewClient;
   id: string;
@@ -138,11 +152,11 @@ export class RemotePreviewSession {
   screenshot(opts?: RemoteScreenshotOptions): Promise<Buffer>;
   resize(
     size: Parameters<PreviewSession["resize"]>[0],
-    opts?: Pick<ActionControlOptions, "resume">,
+    opts?: Pick<ActionControlOptions, "resume" | "tabId">,
   ): ReturnType<PreviewSession["resize"]>;
   setAppearance(
     scheme: ColorScheme,
-    opts?: Pick<ActionControlOptions, "resume">,
+    opts?: Pick<ActionControlOptions, "resume" | "tabId">,
   ): Promise<ColorScheme>;
   handleDialog(opts?: HandleDialogOptions): Promise<Ok>;
   tabs(): Promise<TabInfo[]>;
@@ -150,11 +164,15 @@ export class RemotePreviewSession {
     id: string,
     opts?: ActionControlOptions,
   ): Promise<Ok & { tabs: TabInfo[]; activeTabId?: string }>;
-  handoff(): Promise<Ok>;
-  resume(): Promise<Ok>;
-  take(viewer: string): Promise<OwnerResult>;
-  release(viewer: string): Promise<OwnerResult>;
-  input(viewer: string, event: ViewerInputEvent): Promise<Ok>;
+  handoff(options?: TabTarget): Promise<Ok>;
+  resume(options?: TabTarget): Promise<Ok>;
+  take(viewer: string, options?: TabTarget): Promise<OwnerResult>;
+  release(viewer: string, options?: TabTarget): Promise<OwnerResult>;
+  input(
+    viewer: string,
+    event: ViewerInputEvent,
+    options?: TabTarget,
+  ): Promise<Ok>;
   close(): Promise<Ok>;
   subscribe(
     opts?: SubscribeOptions,

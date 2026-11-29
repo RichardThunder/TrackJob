@@ -29,7 +29,35 @@ export interface ScreencastOptions {
   quality?: number;
   everyNthFrame?: number;
 }
+export type WorkspaceIsolation = "profile" | "context";
+export type Metadata = Record<string, unknown>;
+export interface TabGroup {
+  groupId: string;
+  name: string;
+  isolated: boolean;
+  tabIds: string[];
+}
+export interface BatchTask {
+  tabId: string;
+  method:
+    | "navigate"
+    | "reload"
+    | "act"
+    | "click"
+    | "fill"
+    | "press"
+    | "evaluate"
+    | "waitFor"
+    | "snapshot";
+  args?: unknown[];
+}
+export interface TabTarget {
+  tabId?: string;
+}
 export interface OpenSessionOptions {
+  isolation?: WorkspaceIsolation;
+  restore?: boolean;
+  metadata?: Metadata;
   viewport?: ViewportInput;
   launchOptions?: LaunchOptions &
     Parameters<typeof import("playwright").chromium.launchPersistentContext>[1];
@@ -130,7 +158,7 @@ export class SessionControl {
   close(): Promise<void>;
 }
 
-export interface ActionControlOptions {
+export interface ActionControlOptions extends TabTarget {
   resume?: boolean;
   timeoutMs?: number;
 }
@@ -205,7 +233,7 @@ export type ScreenshotOptions = ActionControlOptions & {
   savePath?: string;
   fullPage?: boolean;
 } & ({ type?: "png"; quality?: never } | { type: "jpeg"; quality?: number });
-export interface SnapshotOptions {
+export interface SnapshotOptions extends TabTarget {
   maxElements?: number;
   maxTextLength?: number;
   includeImage?: boolean;
@@ -232,6 +260,7 @@ export interface SessionDiagnostics {
   }[];
 }
 export interface TabInfo {
+  groupId: string;
   tabId: string;
   url: string;
   active: boolean;
@@ -245,6 +274,8 @@ export interface FileChooserInfo {
   multiple: boolean;
 }
 export interface SessionStatus {
+  isolation: WorkspaceIsolation;
+  metadata: Metadata;
   id: string;
   key: string;
   activeTabId?: string;
@@ -260,7 +291,10 @@ export interface SessionStatus {
   tabs: TabInfo[];
 }
 export interface SnapshotResult
-  extends Omit<SessionStatus, "id" | "key" | "tabs" | "activeTabId"> {
+  extends Omit<
+    SessionStatus,
+    "id" | "key" | "tabs" | "activeTabId" | "metadata" | "isolation"
+  > {
   tabId: string;
   snapshotId: number;
   navigationGeneration: number;
@@ -282,6 +316,7 @@ export interface HandleDialogOptions extends ActionControlOptions {
   tabId?: string;
 }
 export interface ScreencastFrame {
+  tabId?: string;
   sequence: number;
   jpeg: string;
 }
@@ -309,7 +344,7 @@ export type ViewerInputEvent =
   | Extract<BrowserAction, { type: "upload" }>;
 export interface SessionEvents {
   frame: [ScreencastFrame];
-  state: [Pick<SessionStatus, "owner" | "paused" | "activeTabId">];
+  state: [Pick<SessionStatus, "owner" | "paused" | "activeTabId"> & TabTarget];
   dialog: [DialogInfo & { tabId: string }];
   filechooser: [FileChooserInfo & { tabId: string }];
   navigation: [{ tabId: string; url: string }];
@@ -343,6 +378,14 @@ export class PreviewBrowser extends PreviewEmitter<{
   launchOptions: NonNullable<OpenSessionOptions["launchOptions"]>;
   viewport: ViewportSize;
   options: SessionOptions;
+  openWorkspace(
+    key: string,
+    options?: OpenSessionOptions,
+  ): Promise<PreviewSession>;
+  getWorkspace(idOrKey: string): PreviewSession | undefined;
+  listWorkspaces(): PreviewSession[];
+  deleteWorkspace(key: string): Promise<void>;
+  cloneWorkspace(sourceKey: string, targetKey: string): Promise<PreviewSession>;
   open(key: string, options?: OpenSessionOptions): Promise<PreviewSession>;
   get(id: string): PreviewSession | undefined;
   getByKey(key: string): PreviewSession | undefined;
@@ -367,7 +410,22 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
   readonly paused: boolean;
   readonly page: Page;
   readonly activeTabId: string | undefined;
-  status(): Promise<SessionStatus>;
+  isolation: WorkspaceIsolation;
+  metadata: Metadata;
+  setMetadata(value: Metadata): Promise<void>;
+  createTabGroup(
+    name: string,
+    options?: { isolated?: boolean },
+  ): Promise<TabGroup>;
+  closeTabGroup(id: string): Promise<void>;
+  listTabGroups(): TabGroup[];
+  tab(id: string): PreviewTab;
+  saveState(): Promise<void>;
+  parallel(
+    tasks: BatchTask[],
+    options?: { maxConcurrency?: number },
+  ): Promise<unknown[]>;
+  status(options?: TabTarget): Promise<SessionStatus>;
   snapshot(options?: SnapshotOptions): Promise<SnapshotResult>;
   navigate(url: string, options?: NavigateOptions): Promise<Response | null>;
   goBack(options?: HistoryOptions): Promise<Response | null>;
@@ -458,25 +516,33 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
   ): Promise<void>;
   handleDialog(opts?: HandleDialogOptions): Promise<void>;
   tabs(): TabInfo[];
-  newTab(url?: string, opts?: NavigateOptions): Promise<string>;
+  newTab(
+    url?: string,
+    opts?: NavigateOptions & { groupId?: string },
+  ): Promise<string>;
   selectTab(id: string, opts?: ActionControlOptions): Promise<string>;
   closeTab(id: string, opts?: ActionControlOptions): Promise<void>;
   agent<T>(
     run: (page: Page) => T,
     opts?: ActionControlOptions,
   ): Promise<Awaited<T>>;
-  handoff(): Promise<void>;
-  resume(): Promise<void>;
-  renewViewerLease(viewer: string): void;
-  take(viewer: string): Promise<void>;
-  release(viewer: string): Promise<void>;
-  view(after?: number, viewer?: string): Promise<ViewResult>;
+  handoff(options?: TabTarget): Promise<void>;
+  resume(options?: TabTarget): Promise<void>;
+  renewViewerLease(viewer: string, options?: TabTarget): void;
+  take(viewer: string, options?: TabTarget): Promise<void>;
+  release(viewer: string, options?: TabTarget): Promise<void>;
+  view(
+    after?: number,
+    viewer?: string,
+    options?: TabTarget,
+  ): Promise<ViewResult>;
   input(
     viewer: string,
     event: Extract<
       ViewerInputEvent,
       { type: "navigate" | "back" | "forward" | "reload" }
     >,
+    options?: TabTarget,
   ): Promise<Response | null>;
   input(
     viewer: string,
@@ -484,10 +550,54 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
       ViewerInputEvent,
       { type: "navigate" | "back" | "forward" | "reload" }
     >,
+    options?: TabTarget,
   ): Promise<void>;
   input(
     viewer: string,
     event: ViewerInputEvent,
+    options?: TabTarget,
   ): Promise<void | Response | null>;
   close(): Promise<void>;
 }
+
+export type PreviewTab = Pick<
+  PreviewSession,
+  | "on"
+  | "off"
+  | "once"
+  | "page"
+  | "context"
+  | "control"
+  | "paused"
+  | "activeTabId"
+  | "status"
+  | "snapshot"
+  | "navigate"
+  | "goBack"
+  | "goForward"
+  | "reload"
+  | "act"
+  | "click"
+  | "type"
+  | "fill"
+  | "hover"
+  | "select"
+  | "drag"
+  | "press"
+  | "scroll"
+  | "upload"
+  | "waitFor"
+  | "evaluate"
+  | "screenshot"
+  | "resize"
+  | "setAppearance"
+  | "handleDialog"
+  | "agent"
+  | "handoff"
+  | "resume"
+  | "renewViewerLease"
+  | "take"
+  | "release"
+  | "view"
+  | "input"
+>;

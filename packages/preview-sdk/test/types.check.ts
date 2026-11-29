@@ -163,3 +163,27 @@ async function consumer(url: string) {
   ];
   return errors;
 }
+
+async function workspaceConsumer(
+  browser: PreviewBrowser,
+  client: PreviewClient,
+) {
+  const workspace = await browser.openWorkspace("demo", {
+    isolation: "profile",
+  });
+  const remote = await client.open("shared", {
+    isolation: "context",
+    restore: true,
+  });
+  for (const session of [workspace, remote]) {
+    const group = await session.createTabGroup("account", { isolated: true });
+    const tabId = await session.newTab(undefined, { groupId: group.groupId });
+    await session.tab(tabId).take("viewer");
+    await session.release("viewer", { tabId });
+    await session.parallel([{ tabId, method: "evaluate", args: ["1+1"] }], {
+      maxConcurrency: 1,
+    });
+    await session.setMetadata({ label: "demo" });
+    await session.saveState();
+  }
+}

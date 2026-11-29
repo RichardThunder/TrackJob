@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm, copyFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import {
@@ -9,6 +9,7 @@ import {
 } from "./errors.mjs";
 import { duration, requireInput } from "./actions.mjs";
 import { resolveViewport } from "./presets.mjs";
+import { readJson, writeJson, restoreContext } from "./checkpoint.mjs";
 import { PreviewSession } from "./session.mjs";
 
 export * from "./errors.mjs";
@@ -29,7 +30,9 @@ function validateTimeouts({ timeoutMs, viewerTimeoutMs }) {
 export class PreviewBrowser extends EventEmitter {
   #byId = new Map();
   #byKey = new Map();
+  #engine;
   #closed = false;
+  #maintenance = new Map();
   #opening = new Map();
 
   constructor({ profileRoot, launchOptions = {}, viewport, ...options } = {}) {
@@ -43,6 +46,10 @@ export class PreviewBrowser extends EventEmitter {
   }
   async open(key, options = {}) {
     if (this.#closed) throw new BrowserControlInterrupted({ reason: "closed" });
+    if (this.#maintenance.has(key)) {
+      await this.#maintenance.get(key);
+      return this.open(key, options);
+    }
     const existing = this.#byKey.get(key) ?? this.#opening.get(key);
     if (existing) {
       validateTimeouts({ ...this.options, ...options });
@@ -59,24 +66,72 @@ export class PreviewBrowser extends EventEmitter {
   async #launch(key, overrides) {
     const options = { ...this.options, ...overrides };
     validateTimeouts(options);
-    const directory = resolve(
-      this.profileRoot,
-      createHash("sha256").update(key).digest("hex"),
-    );
+    const directory = this.directory(key);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    const viewport = resolveViewport(overrides.viewport ?? this.viewport);
-    const context = await chromium.launchPersistentContext(directory, {
-      timeout: options.timeoutMs,
-      acceptDownloads: false,
-      ...this.launchOptions,
-      ...overrides.launchOptions,
-      viewport,
-    });
+    const state =
+      options.restore === false
+        ? null
+        : await readJson(directory, "checkpoint.json").catch((err) => {
+            if (err.code !== "ENOENT") throw err;
+            return null;
+          });
+    const isolation =
+      overrides.isolation ??
+      state?.isolation ??
+      this.options.isolation ??
+      "profile";
+    requireInput(
+      ["context", "profile"].includes(isolation),
+      "Invalid isolation",
+    );
+    const viewport = resolveViewport(
+      overrides.viewport ?? state?.viewport ?? this.viewport,
+    );
+    const launchOptions = { ...this.launchOptions, ...overrides.launchOptions };
+    const engine = () =>
+      (this.#engine ??= chromium.launch(launchOptions).catch((err) => {
+        this.#engine = undefined;
+        throw err;
+      }));
+    let context;
+    const newContext = async (storageFile) => {
+      const browser = context?.browser() ?? (await engine());
+      const storageState = storageFile
+        ? await readJson(directory, storageFile)
+        : undefined;
+      const slot = await restoreContext(browser, {
+        viewport,
+        acceptDownloads: false,
+        storageState,
+      });
+      slot.setDefaultTimeout(options.timeoutMs);
+      slot.setDefaultNavigationTimeout(options.timeoutMs);
+      return slot;
+    };
+    const primary = state?.groups.find(
+      (g) => g.groupId === "default",
+    )?.storageFile;
+    context =
+      isolation === "context"
+        ? await newContext(primary)
+        : await chromium.launchPersistentContext(directory, {
+            timeout: options.timeoutMs,
+            acceptDownloads: false,
+            ...launchOptions,
+            viewport,
+          });
     try {
+      if (isolation === "profile" && primary)
+        await context.addCookies((await readJson(directory, primary)).cookies);
       context.setDefaultTimeout(options.timeoutMs);
       context.setDefaultNavigationTimeout(options.timeoutMs);
-      if (!context.pages().length) await context.newPage();
-      const session = new PreviewSession(context, key, viewport, options);
+      const session = new PreviewSession(context, key, viewport, {
+        ...options,
+        isolation,
+        directory,
+        newContext,
+      });
+      await session.initialize(state);
       this.#byId.set(session.id, session);
       this.#byKey.set(key, session);
       session.once("close", () => {
@@ -90,6 +145,72 @@ export class PreviewBrowser extends EventEmitter {
       await context.close();
       throw error;
     }
+  }
+  directory(key) {
+    return resolve(
+      this.profileRoot,
+      createHash("sha256").update(key).digest("hex"),
+    );
+  }
+  openWorkspace(key, opts) {
+    return this.open(key, opts);
+  }
+  listWorkspaces() {
+    return this.list();
+  }
+  getWorkspace(idOrKey) {
+    return this.get(idOrKey) ?? this.getByKey(idOrKey);
+  }
+  async #exclusive(key, operation) {
+    const pending = (this.#maintenance.get(key) ?? Promise.resolve())
+      .catch(() => {})
+      .then(operation);
+    this.#maintenance.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.#maintenance.get(key) === pending) this.#maintenance.delete(key);
+    }
+  }
+  deleteWorkspace(key) {
+    return this.#exclusive(key, async () => {
+      const session = await (this.#byKey.get(key) ?? this.#opening.get(key));
+      await session?.close();
+      await rm(this.directory(key), { recursive: true, force: true });
+    });
+  }
+  async cloneWorkspace(sourceKey, targetKey) {
+    requireInput(sourceKey !== targetKey, "Clone requires a new key");
+    await this.#exclusive(targetKey, async () => {
+      await this.#opening.get(targetKey);
+      const source = await (this.#byKey.get(sourceKey) ??
+        this.#opening.get(sourceKey));
+      const from = this.directory(sourceKey),
+        to = this.directory(targetKey);
+      const copy = async () => {
+        const state = await readJson(from, "checkpoint.json");
+        await mkdir(to, { mode: 0o700 });
+        try {
+          for (const { storageFile } of state.groups)
+            if (storageFile)
+              await copyFile(
+                resolve(from, storageFile),
+                resolve(to, storageFile),
+              );
+          await writeJson(to, "checkpoint.json", {
+            ...state,
+            key: targetKey,
+            isolation: "context",
+          });
+        } catch (err) {
+          await rm(to, { recursive: true, force: true });
+          throw err;
+        }
+      };
+      if (source) await source.withCheckpoint(copy);
+      else await copy();
+    });
+    return this.open(targetKey);
   }
   get(id) {
     return this.#byId.get(id);
@@ -111,5 +232,6 @@ export class PreviewBrowser extends EventEmitter {
       await Promise.allSettled(this.#opening.values());
       await Promise.all(this.list().map((session) => session.close()));
     }
+    await (await this.#engine)?.close();
   }
 }

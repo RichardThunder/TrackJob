@@ -28,6 +28,7 @@ export async function fixtureSite(t) {
     }
     if (req.url === "/fail") return req.socket.destroy();
     res.writeHead(req.url === "/missing" ? 404 : 200, { "Content-Type": "text/html" });
+    if(req.url.startsWith("/slow?")) return setTimeout(()=>res.end(html),Number(new URL(req.url,"http://localhost").searchParams.get("ms")));
     res.end(html);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
