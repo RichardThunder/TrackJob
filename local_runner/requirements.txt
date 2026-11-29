@@ -1,0 +1,6 @@
+-r ../backend/requirements.txt
+PyMuPDF>=1.25,<2
+python-docx>=1.1,<2
+python-multipart>=0.0.18,<1
+google-auth-oauthlib>=1.2,<2
+keyring>=25,<27

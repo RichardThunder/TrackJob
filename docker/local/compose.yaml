@@ -1,0 +1,129 @@
+name: trackjob-local
+x-app: &app
+  image: trackjob-workflow:local
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+  user: "${TRACKJOB_UID:-501}:${TRACKJOB_GID:-20}"
+x-desktop: &desktop
+  TRACKJOB_USERNAME: ${TRACKJOB_USERNAME:-}
+  TRACKJOB_WORKBENCH_PUBLIC_URL: http://127.0.0.1:18790
+  TRACKJOB_VAULT: /vault
+  TRACKJOB_TARGETS_FILE: /vault/demo-targets.json
+  TRACKJOB_BASE_URL: http://web:8000
+  TRACKJOB_DESKTOP_URL: http://host.docker.internal:18793
+  TRACKJOB_MODEL_URL: ${TRACKJOB_MODEL_URL:-}
+  TRACKJOB_MODEL: ${TRACKJOB_MODEL:-local}
+  TRACKJOB_MODEL_KEY: ${TRACKJOB_MODEL_KEY:-}
+  TRACKJOB_REMOTE_MODEL_USES: ${TRACKJOB_REMOTE_MODEL_USES:-}
+  TRACKJOB_OCR_LANG: ${TRACKJOB_OCR_LANG:-chi_sim+eng}
+services:
+  init:
+    <<: *app
+    build:
+      context: ../..
+      target: workflow
+    restart: "no"
+    command: [init, /state]
+    environment:
+      TRACKJOB_USERNAME: ${TRACKJOB_USERNAME:-}
+    volumes:
+      - ../../.local/workflow-compose:/state
+  web:
+    <<: *app
+    depends_on:
+      init: {condition: service_completed_successfully}
+    environment:
+      TRACKJOB_USERNAME: ${TRACKJOB_USERNAME:-}
+      <<: *desktop
+      TRACKJOB_EMBED_VAULT: "1"
+      TRACKJOB_SOURCE_SCHEDULER: "1"
+      TRACKJOB_INTAKE_MODEL_URL: ${TRACKJOB_INTAKE_MODEL_URL:-http://host.docker.internal:1234/v1}
+      TRACKJOB_INTAKE_MODEL: ${TRACKJOB_INTAKE_MODEL:-qwen/qwen3.5-9b}
+      DATABASE_URL: sqlite:////data/server.db
+      TRACKJOB_WORKFLOW_EVIDENCE: /proofs
+      TRACKJOB_EVIDENCE_DIR: /legacy
+    volumes:
+      - ../../.local/workflow-compose/server:/data
+      - ../../.local/workflow-compose/config/web:/config:ro
+      - ../../.local/workflow-compose/vault:/vault
+      - ../../.local/workflow-compose/proofs:/proofs
+      - ../../.local/evidence:/legacy:ro
+    command: [uvicorn, backend.app:app, --host, 0.0.0.0, --port, "8000"]
+    ports: ["127.0.0.1:18790:8000"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 12s
+      timeout: 5s
+      retries: 5
+  vault:
+    <<: *app
+    environment: *desktop
+    depends_on:
+      web: {condition: service_healthy}
+    volumes:
+      - ../../.local/workflow-compose/vault:/vault
+      - ../../.local/workflow-compose/config/vault:/config:ro
+    command: [uvicorn, local_runner.local_api:app, --host, 0.0.0.0, --port, "8001"]
+    ports: ["127.0.0.1:18791:8001"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=3)"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 12s
+      timeout: 5s
+      retries: 5
+  runner:
+    <<: *app
+    environment: *desktop
+    depends_on:
+      web: {condition: service_healthy}
+    volumes:
+      - ../../.local/workflow-compose/vault:/vault
+      - ../../.local/workflow-compose/config/runner:/config:ro
+    command: [python, -m, local_runner.worker]
+    healthcheck:
+      test: [CMD, python, /app/docker/local/runtime.py, python, -c, "from local_runner.desktop import request; from local_runner.client import server; request('health'); server('GET','/workflow/profiles')"]
+      interval: 20s
+      start_interval: 2s
+      start_period: 20s
+      timeout: 6s
+      retries: 3
+  fixture:
+    <<: *app
+    depends_on:
+      init: {condition: service_completed_successfully}
+    entrypoint: [python, -m, http.server, "8002", --directory, /site]
+    volumes:
+      - ../../.local/workflow-compose/vault/site:/site:ro
+    ports: ["127.0.0.1:18792:8002"]
+  checks:
+    <<: *app
+    profiles: [hermes]
+    entrypoint: [python, -m, backend.worker]
+    depends_on:
+      web: {condition: service_healthy}
+    environment:
+      DATABASE_URL: sqlite:////data/server.db
+      HERMES_URL: ${HERMES_URL:-}
+      HERMES_SECRET: ${HERMES_SECRET:-}
+    volumes:
+      - ../../.local/workflow-compose/server:/data
+  demo:
+    <<: *app
+    profiles: [demo]
+    restart: "no"
+    network_mode: service:web
+    depends_on:
+      web: {condition: service_healthy}
+      fixture: {condition: service_started}
+    environment:
+      <<: *desktop
+      TRACKJOB_BASE_URL: http://127.0.0.1:8000
+      TRACKJOB_FIXTURE_URL: http://127.0.0.1:18792
+    volumes:
+      - ../../.local/workflow-compose/vault:/vault
+      - ../../.local/workflow-compose/config/demo:/config:ro
+    command: [python, -m, local_runner.demo_run]

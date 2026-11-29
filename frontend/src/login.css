@@ -1,0 +1,119 @@
+.access-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: 24px;
+  background: #f2f4ee;
+  color: #223123;
+}
+.access-card {
+  width: min(100%, 400px);
+  box-sizing: border-box;
+  padding: clamp(24px, 5vw, 40px);
+  border: 1px solid #d9dfd2;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 10px 32px #24342209;
+}
+.access-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.03em;
+  color: #395330;
+}
+.access-brand span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+  background: #375435;
+  color: #fafcf6;
+  font-size: 17px;
+}
+.access-card h1 {
+  margin: 28px 0 24px;
+  font-size: clamp(24px, 5vw, 29px);
+  line-height: 1.3;
+  letter-spacing: -0.035em;
+  color: #233221;
+}
+.access-card label {
+  display: block;
+  margin: 16px 0 7px;
+  font-size: 14px;
+  color: #344431;
+  font-weight: 600;
+}
+.access-card input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 46px;
+  padding: 0 13px;
+  border: 1px solid #aebaa9;
+  border-radius: 7px;
+  font-size: 16px;
+  color: #223123;
+}
+.access-card input:focus-visible,
+.access-card button:focus-visible {
+  outline: 2px solid #517943;
+  outline-offset: 2px;
+}
+.access-password {
+  position: relative;
+}
+.access-password input {
+  padding-right: 46px;
+}
+.access-password button {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  height: 42px;
+  width: 42px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #50634c;
+  border-radius: 5px;
+}
+.access-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 24px;
+  padding: 13px;
+  border: 0;
+  border-radius: 7px;
+  color: white;
+  background: #385b35;
+  font-weight: 600;
+}
+.access-submit:hover {
+  background: #29492a;
+}
+.access-submit:disabled {
+  opacity: 0.65;
+}
+.access-error {
+  margin: 12px 0 0;
+  font-size: 14px;
+  color: #a33327;
+}
+.vault-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}

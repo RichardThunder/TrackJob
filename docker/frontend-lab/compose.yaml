@@ -1,0 +1,57 @@
+name: trackjob-frontend-lab
+x-app: &app
+  image: trackjob-frontend-lab:local
+  init: true
+  entrypoint: [uvicorn]
+services:
+  web:
+    <<: *app
+    build:
+      context: ../..
+      target: workflow
+    command: [backend.app:app, --host, 0.0.0.0, --port, "8000"]
+    ports: ["127.0.0.1:18890:8000"]
+    environment:
+      TRACKJOB_EMBED_VAULT: "1"
+      TRACKJOB_SOURCE_SCHEDULER: "1"
+      TRACKJOB_INTAKE_MODEL_URL: ${TRACKJOB_INTAKE_MODEL_URL:-http://host.docker.internal:1234/v1}
+      TRACKJOB_INTAKE_MODEL: ${TRACKJOB_INTAKE_MODEL:-qwen/qwen3.5-9b}
+      TRACKJOB_BASE_URL: http://web:8000
+      TRACKJOB_VAULT: /vault
+      DATABASE_URL: sqlite:////state/lab.db
+      TRACKJOB_USERNAME: admin
+      TRACKJOB_PASSWORD: admin
+      TRACKJOB_DEVICE_TOKEN: demo-device-only
+      SESSION_SECRET: demo-session-only
+      TRACKJOB_VAULT_PUBLIC_URL: http://localhost:18891/
+      TRACKJOB_WORKFLOW_EVIDENCE: /state/proofs
+    volumes:
+      - web-data:/state
+      - vault-data:/vault
+      - ./seed.py:/lab/seed.py:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  vault:
+    <<: *app
+    command: [local_runner.local_api:app, --host, 0.0.0.0, --port, "8001"]
+    ports: ["127.0.0.1:18891:8001"]
+    environment:
+      TRACKJOB_WORKBENCH_PUBLIC_URL: http://localhost:18890
+      TRACKJOB_VAULT: /vault
+      TRACKJOB_BASE_URL: http://web:8000
+      TRACKJOB_DEVICE_TOKEN: demo-device-only
+      TRACKJOB_USERNAME: admin
+      TRACKJOB_LOCAL_PASSWORD: admin
+    volumes:
+      - vault-data:/vault
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  web-data:
+  vault-data:

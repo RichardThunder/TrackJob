@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>招聘表单 · TrackJob 仿真</title></head><body>
+<h1 id="title">Python 后端开发</h1><p id="account">演练账号</p><section id="form"><label>简历<input type="file" id="upload" multiple></label><div id="files"></div><h2>教育经历</h2><div id="rows"></div><button id="add">新增教育经历</button><div id="editor"></div><p id="preview">Python 后端开发 · 上海 · 第一志愿</p><button id="submit">提交申请</button></section><div id="receipts"></div><output id="counts"></output>
+<script>
+const el=id=>document.getElementById(id),k=location.pathname;
+const data=JSON.parse(localStorage.getItem(k)||'{"rows":[],"files":[],"clicks":0}');
+const save=()=>localStorage.setItem(k,JSON.stringify(data));
+function texts(root,values,cls){el(root).replaceChildren(...values.map(v=>{const p=document.createElement("p");p.className=cls;p.textContent=v;return p}))}
+function show(){el("counts").textContent=JSON.stringify({rows:data.rows.length,clicks:data.clicks});texts("files",data.files,"file");texts("rows",data.rows.map(x=>Object.values(x).join(" · ")),"saved");if(data.clicks){texts("receipts",["Python 后端开发 · 已投递 · 2026-11-25"],"receipt");el("form").hidden=true;}}
+el("upload").onchange=e=>{data.files=[...e.target.files].map(f=>f.name);save();show()};
+el("add").onclick=()=>{el("editor").innerHTML='<form id="edu"><label>国家<select id="country" required><option value="">请选择</option><option>中国</option></select></label><label>学校<select id="school" required><option value="">请选择</option></select></label><label>学历<input id="degree" required></label><label>结束时间<input id="end" required></label><button id="save">保存</button></form>';el("country").onchange=()=>{el("school").outerHTML='<select id="school" required data-loaded="1"><option></option><option>示例大学</option><option>示例学院</option></select>'};el("edu").onsubmit=e=>{e.preventDefault();data.rows.push(Object.fromEntries(["country","school","degree","end"].map(id=>[id,el(id).value])));save();el("editor").replaceChildren();show()}}
+el("submit").onclick=()=>{if(data.rows.length===2&&data.files.length){data.clicks++;save();show()}};show();
+</script></body></html>

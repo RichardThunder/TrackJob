@@ -1,0 +1,11 @@
+{
+  "name": "trackjob-preview-sdk",
+  "version": "0.1.0",
+  "description": "Embeddable Chromium sessions and human handoff adapted from T3 Code Preview",
+  "license": "MIT",
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "exports": "./src/index.mjs",
+  "files": ["src", "LICENSE", "README.md"],
+  "dependencies": {"playwright": "1.58.2"}
+}

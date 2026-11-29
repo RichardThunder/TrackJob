@@ -1,0 +1,26 @@
+# Opt-in extension for the local installation.
+services:
+  web:
+    environment:
+      TRACKJOB_PREVIEW_URL: http://preview:8003
+      TRACKJOB_PREVIEW_TOKEN: ${TRACKJOB_PREVIEW_TOKEN:?Set a private Preview worker token}
+  runner:
+    environment:
+      TRACKJOB_PREVIEW_URL: http://preview:8003
+      TRACKJOB_PREVIEW_TOKEN: ${TRACKJOB_PREVIEW_TOKEN:?Set a private Preview worker token}
+  preview:
+    build:
+      context: ../..
+      dockerfile: docker/local/preview.Dockerfile
+    init: true
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      TRACKJOB_PREVIEW_TOKEN: ${TRACKJOB_PREVIEW_TOKEN:?Set a private Preview worker token}
+      TRACKJOB_PREVIEW_PROFILES: /profiles
+    shm_size: "512mb"
+    volumes:
+      - preview-profiles:/profiles
+      - ../../.local/workflow-compose/vault/upload:/vault/upload:ro
+volumes:
+  preview-profiles:
