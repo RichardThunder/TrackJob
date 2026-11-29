@@ -102,9 +102,25 @@ await ws.saveState();
 
 Automation and viewer calls accept a final options argument with `tabId`. The tab handle targets the same queue without selecting the page. Each tab has independent ownership, lease, events, references, diagnostics and screencast. Untargeted calls and `session.control` follow the active tab. Batches return results in input order, use four workers by default and return null for navigation. Supported operations are navigate, reload, act, click, fill, press, evaluate, waitFor and snapshot. Use string expressions for HTTP evaluation.
 
+`newTab(url, { groupId, activate: false })` creates a background tab. By default a new tab becomes active unless a viewer owns the active tab. The returned ID is immediately usable for targeted automation. The HTTP equivalent is `POST /sessions/:id/tabs` with the same options and a `url` field.
+
+`handoffGroup(groupId)` pauses automation on current group members. `resumeGroup(groupId)` resumes them after any viewers have released control. Both methods operate on the group's tabs concurrently.
+
 `listTabGroups()` returns group membership. `closeTabGroup(id)` closes the group's tabs and storage context. `listWorkspaces()` lists live sessions and `getWorkspace(idOrKey)` retrieves one. `deleteWorkspace(key)` closes the workspace and removes its files. `cloneWorkspace(sourceKey, targetKey)` opens an independent context-mode workspace from the source checkpoint, including when the source uses a native profile. The target key must be new.
 
-Checkpoints live under `profileRoot/sha256(key)/checkpoint.json`. Structural edits schedule a save, explicit saves flush immediately, and closing a workspace flushes before closing Chromium. Each manifest references private storage files containing cookies, local storage and IndexedDB. Reopening restores tab IDs, group membership, active tab, viewport, color scheme, metadata, and each document's session storage, basic form values and scroll position. Restoration navigates to saved URLs. Password and file inputs are excluded. Pass `restore: false` to skip the checkpoint on open. Native profile data persists independently. Use one SDK host per profile root.
+Checkpoints live under `profileRoot/sha256(key)/checkpoint.json`. Structural edits schedule a save, explicit saves flush immediately, and closing a workspace flushes before closing Chromium. Each manifest references private storage files containing cookies, local storage and IndexedDB. Reopening restores tab IDs, group membership, active tab, viewport, color scheme, metadata, and per-tab session storage across origins, basic form values and scroll position. On the first restored visit to each saved origin, a preload seeds storage before page scripts run. Restored form controls dispatch bubbling `input` and `change` events. Restoration navigates to saved URLs. Password and file inputs are excluded. Pass `restore: false` to skip the checkpoint on open. Native profile data persists independently. Use one SDK host per profile root.
+
+`await browser.listSavedWorkspaces()` discovers saved checkpoints and live sessions. Each entry has a key, isolation mode, active flag, optional metadata and a session ID while open.
+
+| HTTP route | PreviewClient or remote session method | Response |
+| --- | --- | --- |
+| GET /workspaces | client.listWorkspaces() | 200, `{ workspaces }` |
+| POST /workspaces/clone | client.cloneWorkspace(sourceKey, targetKey) | 201, `{ session }`; client returns a remote session |
+| DELETE /workspaces/:key | client.deleteWorkspace(key) | 200, `{ ok: true }` |
+| POST /sessions/:id/groups/:groupId/handoff | session.handoffGroup(groupId) | 200, `{ ok: true }` |
+| POST /sessions/:id/groups/:groupId/resume | session.resumeGroup(groupId) | 200, `{ ok: true }` |
+
+The clone body takes `sourceKey` and `targetKey`. URL-encode workspace keys used in route paths.
 
 Remote sessions expose the same group and batch APIs. Under `/sessions/:id`, use GET or POST `groups`, DELETE `groups/:groupId`, or POST `metadata`, `save-state` and `parallel`. Command bodies accept `tabId`, and status and SSE requests accept a `tabId` query parameter. Use `session.tab(id).subscribe({frames:true})` for a single tab's stream.
 

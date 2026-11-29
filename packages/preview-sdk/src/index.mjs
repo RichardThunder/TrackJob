@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, rm, copyFile } from "node:fs/promises";
+import { mkdir, rm, copyFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import {
@@ -157,6 +157,46 @@ export class PreviewBrowser extends EventEmitter {
   }
   listWorkspaces() {
     return this.list();
+  }
+  async listSavedWorkspaces() {
+    const entries = await readdir(this.profileRoot, {
+      withFileTypes: true,
+    }).catch((err) => {
+      if (err.code === "ENOENT") return [];
+      throw err;
+    });
+    const saved = new Map();
+    await Promise.all(
+      entries
+        .filter(
+          (entry) => entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name),
+        )
+        .map(async (entry) => {
+          const dir = resolve(this.profileRoot, entry.name);
+          try {
+            const state = await readJson(dir, "checkpoint.json");
+            if (
+              typeof state?.key === "string" &&
+              this.directory(state.key) === dir &&
+              ["profile", "context"].includes(state.isolation) &&
+              Array.isArray(state.tabs) &&
+              Array.isArray(state.groups)
+            )
+              saved.set(state.key, {
+                key: state.key,
+                isolation: state.isolation,
+                metadata: state.metadata,
+                active: false,
+              });
+          } catch (err) {
+            if (err.code !== "ENOENT" && !(err instanceof SyntaxError))
+              throw err;
+          }
+        }),
+    );
+    for (const { key, isolation, metadata, id } of this.list())
+      saved.set(key, { key, isolation, metadata, active: true, id });
+    return [...saved.values()].sort((a, b) => a.key.localeCompare(b.key));
   }
   getWorkspace(idOrKey) {
     return this.get(idOrKey) ?? this.getByKey(idOrKey);

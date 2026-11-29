@@ -2,10 +2,15 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { PreviewTab } from "./tab.mjs";
 import { BrowserActionError } from "./errors.mjs";
-import { checkUrl, requireInput } from "./actions.mjs";
+import { checkUrl, duration, requireInput } from "./actions.mjs";
 import { access, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { writeJson, captureDocument, restoreDocument } from "./checkpoint.mjs";
+import {
+  writeJson,
+  captureDocument,
+  preloadStorage,
+  restoreDocument,
+} from "./checkpoint.mjs";
 
 // Each entry locates the options argument in the corresponding public API.
 const operations = {
@@ -51,6 +56,16 @@ const batchMethods = new Set([
   "snapshot",
   "reload",
 ]);
+
+// Wait for sibling writes or context creations before retrying or cleaning up.
+async function joinOperations(operations) {
+  try {
+    return await Promise.all(operations);
+  } catch (error) {
+    await Promise.allSettled(operations);
+    throw error;
+  }
+}
 
 export class PreviewSession extends EventEmitter {
   #tabs = new Map();
@@ -208,10 +223,21 @@ export class PreviewSession extends EventEmitter {
     this.#changed();
     return this.listTabGroups().find((g) => g.groupId === id);
   }
+  #groupTabs(id) {
+    requireInput(this.#groups.has(id), "Unknown group");
+    return [...this.#tabs.values()].filter((t) => t.groupId === id);
+  }
+  async handoffGroup(id) {
+    await Promise.all(this.#groupTabs(id).map((tab) => tab.handoff()));
+  }
+  async resumeGroup(id) {
+    await Promise.all(this.#groupTabs(id).map((tab) => tab.resume()));
+  }
   async closeTabGroup(id) {
     const group = this.#groups.get(id);
     requireInput(group && id !== "default", "Invalid group");
     const tabs = [...this.#tabs.values()].filter((t) => t.groupId === id);
+    await Promise.allSettled(tabs.map((t) => t.pendingDialog?.dismiss()));
     if (tabs.length === this.#tabs.size) await this.context.newPage();
     await Promise.all(tabs.map((t) => t.page.close()));
     if (group.isolated) await group.context.close();
@@ -244,16 +270,24 @@ export class PreviewSession extends EventEmitter {
       ].includes(opts.waitUntil),
       "Invalid waitUntil",
     );
-    const create = async () => {
-      const page = await group.context.newPage();
-      const tab = [...this.#tabs.values()].find((t) => t.page === page);
-      tab.groupId = group.groupId;
+    const { activate = true } = opts;
+    requireInput(typeof activate === "boolean", "Invalid activate");
+    duration(opts.timeoutMs ?? this.options.timeoutMs);
+    const page = await group.context.newPage();
+    const tab = [...this.#tabs.values()].find((t) => t.page === page);
+    tab.groupId = group.groupId;
+    if (activate && !this.#active?.control.controller)
       await this.#activate(tab);
-      if (url !== undefined) await tab.navigate(url, opts);
-      this.#changed();
-      return tab.activeTabId;
-    };
-    return this.#active ? this.#active.structural(create, opts) : create();
+    else {
+      await page.setViewportSize(this.viewport);
+      await page.emulateMedia({
+        colorScheme: this.colorScheme === "system" ? null : this.colorScheme,
+      });
+    }
+    await tab.storageObserver;
+    if (url !== undefined) await tab.navigate(url, opts);
+    this.#changed();
+    return tab.activeTabId;
   }
   selectTab(id, opts) {
     const tab = this.tab(id);
@@ -348,9 +382,7 @@ export class PreviewSession extends EventEmitter {
     const dir = this.options.directory;
     if (!dir) return;
     const generation = randomUUID();
-    const groups = [],
-      tabs = [];
-    for (const { context, ...group } of this.#groups.values()) {
+    const captureGroup = async ({ context, ...group }) => {
       if (group.isolated || group.groupId === "default") {
         group.storageFile = group.groupId + "." + generation + ".storage.json";
         await writeJson(
@@ -359,9 +391,9 @@ export class PreviewSession extends EventEmitter {
           await context.storageState({ indexedDB: true }),
         );
       }
-      groups.push(group);
-    }
-    for (const tab of this.#tabs.values()) {
+      return group;
+    };
+    const captureTab = async (tab) => {
       const page = tab.page;
       let doc = {
         url: page.url(),
@@ -370,20 +402,47 @@ export class PreviewSession extends EventEmitter {
         formDraft: [],
         scroll: { x: 0, y: 0 },
       };
+      const byOrigin = structuredClone(tab.sessionStorageByOrigin);
       if (!tab.pendingDialog && !page.isClosed()) {
+        const modal = Promise.withResolvers();
+        const onDialog = () => modal.resolve(null);
+        page.once("dialog", onDialog);
         try {
-          doc = await page.evaluate(captureDocument);
+          const captured = await Promise.race([
+            page.evaluate(captureDocument),
+            modal.promise,
+          ]);
+          if (captured) {
+            const { storageEntries, ...snapshot } = captured;
+            doc = {
+              ...snapshot,
+              sessionStorage: Object.fromEntries(storageEntries),
+            };
+            byOrigin[new URL(doc.url).origin] = doc.sessionStorage;
+          }
         } catch (err) {
           if (
             !page.isClosed() &&
             !String(err).includes("Execution context was destroyed")
           )
             throw err;
+        } finally {
+          page.off("dialog", onDialog);
         }
       }
       if (!page.isClosed())
-        tabs.push({ tabId: tab.activeTabId, groupId: tab.groupId, ...doc });
-    }
+        return {
+          tabId: tab.activeTabId,
+          groupId: tab.groupId,
+          ...doc,
+          sessionStorageByOrigin: byOrigin,
+        };
+    };
+    const [groups, documents] = await joinOperations([
+      joinOperations([...this.#groups.values()].map(captureGroup)),
+      joinOperations([...this.#tabs.values()].map(captureTab)),
+    ]);
+    const tabs = documents.filter(Boolean);
     const { key, isolation, metadata, viewport, colorScheme, activeTabId } =
       this;
     if (revision !== this.#revision) return;
@@ -412,58 +471,50 @@ export class PreviewSession extends EventEmitter {
     if (state) {
       this.metadata = state.metadata;
       this.colorScheme = state.colorScheme;
-      for (const group of state.groups)
-        if (group.groupId !== "default") await this.#addGroup(group);
+      await joinOperations(
+        state.groups
+          .filter((g) => g.groupId !== "default")
+          .map((g) => this.#addGroup(g)),
+      );
       const initial = [...this.#tabs.values()];
       this.#sequence = Math.max(
         this.#sequence,
         ...state.tabs.map((t) => Number(t.tabId.slice(4))),
       );
-      for (const data of state.tabs) {
-        const group = this.#groups.get(data.groupId);
-        const page = await group.context.newPage();
-        const tab = [...this.#tabs.values()].find((t) => t.page === page);
-        this.#tabs.delete(tab.activeTabId);
-        tab.restoreId(data.tabId);
-        this.#tabs.set(data.tabId, tab);
-        tab.groupId = data.groupId;
-        await page.emulateMedia({
-          colorScheme: this.colorScheme === "system" ? null : this.colorScheme,
-        });
-        if (data.url !== "about:blank") {
-          const target = await checkUrl(data.url, this.options);
-          const cdp = await page.context().newCDPSession(page);
-          try {
-            await cdp.send("Page.enable");
-            const seed = ({ url, storage }) => {
-              if (window === top && location.href === url)
-                for (const [key, value] of Object.entries(storage))
-                  sessionStorage.setItem(key, value);
-            };
-            const args = JSON.stringify({
-              url: target,
-              storage: data.sessionStorage,
-            });
-            const { identifier } = await cdp.send(
-              "Page.addScriptToEvaluateOnNewDocument",
-              { source: "(" + seed + ")(" + args + ")" },
-            );
+      const restored = await Promise.all(
+        state.tabs.map(async (data) => {
+          const group = this.#groups.get(data.groupId);
+          const page = await group.context.newPage();
+          const tab = [...this.#tabs.values()].find((t) => t.page === page);
+          this.#tabs.delete(tab.activeTabId);
+          tab.restoreId(data.tabId);
+          this.#tabs.set(data.tabId, tab);
+          tab.groupId = data.groupId;
+          await page.emulateMedia({
+            colorScheme:
+              this.colorScheme === "system" ? null : this.colorScheme,
+          });
+          await preloadStorage(tab, data);
+          if (data.url !== "about:blank") {
+            const target = await checkUrl(data.url, this.options);
             await page.goto(target, { waitUntil: "domcontentloaded" });
-            await cdp.send("Page.removeScriptToEvaluateOnNewDocument", {
-              identifier,
-            });
-          } finally {
-            await cdp.detach();
+            await page.evaluate(restoreDocument, data);
           }
-          await page.evaluate(restoreDocument, data);
-        }
-      }
-      for (const t of initial) await t.page.close();
+          return tab;
+        }),
+      );
+      await Promise.all(initial.map((t) => t.page.close()));
+      for (const tab of restored) this.#tabs.delete(tab.activeTabId);
+      this.#tabs = new Map([
+        ...restored.map((t) => [t.activeTabId, t]),
+        ...this.#tabs,
+      ]);
       this.#active =
         this.#tabs.get(state.activeTabId) ?? this.#tabs.values().next().value;
       if (this.#active) await this.#activate(this.#active);
     }
     if (!this.#active) await this.context.newPage();
+    await this.#active.storageObserver;
     this.#ready = true;
   }
   close() {

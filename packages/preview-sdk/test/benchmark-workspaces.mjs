@@ -9,6 +9,8 @@ console.log(
     modeComparison: {
       profileColdOpen3Ms: cold,
       contextColdOpen3Ms: context.cold,
+      contextChromiumMainProcesses: context.activeChromiumMainProcesses,
+      contextChromiumProcesses: context.activeChromiumProcesses,
     },
   }),
 );

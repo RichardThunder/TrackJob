@@ -140,6 +140,19 @@ export class PreviewClient {
     });
     return new RemotePreviewSession(this, session.id, session.key);
   }
+  async listWorkspaces() {
+    return (await this.request("/workspaces")).workspaces;
+  }
+  async cloneWorkspace(sourceKey, targetKey) {
+    const { session } = await this.request("/workspaces/clone", "POST", {
+      sourceKey,
+      targetKey,
+    });
+    return new RemotePreviewSession(this, session.id, session.key);
+  }
+  deleteWorkspace(key) {
+    return this.request("/workspaces/" + encodeURIComponent(key), "DELETE");
+  }
   async list() {
     return (await this.request("/sessions")).sessions;
   }
@@ -192,6 +205,12 @@ export class RemotePreviewSession {
   }
   listTabGroups() {
     return this.client.request(this.path + "/groups");
+  }
+  handoffGroup(id) {
+    return this.post("groups/" + encodeURIComponent(id) + "/handoff");
+  }
+  resumeGroup(id) {
+    return this.post("groups/" + encodeURIComponent(id) + "/resume");
   }
   closeTabGroup(id) {
     return this.client.request(

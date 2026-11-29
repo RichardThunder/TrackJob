@@ -285,6 +285,32 @@ function makeHandler(
       )
         fail("UNAUTHORIZED", "Unauthorized");
       if (root === "health" && parts.length === 1) expect("GET");
+      if (root === "workspaces") {
+        if (parts.length === 1) {
+          expect("GET");
+          return send(res, 200, {
+            workspaces: await browser.listSavedWorkspaces(),
+          });
+        }
+        if (parts.length === 2) {
+          if (rawId === "clone" && method === "POST") {
+            const { sourceKey, targetKey } = await readBody(req, maxBodyBytes);
+            if (
+              ![sourceKey, targetKey].every(
+                (key) => typeof key === "string" && key.trim(),
+              )
+            )
+              throw new BrowserInvalidInputError(
+                "Expected non-empty workspace keys",
+              );
+            const cloned = await browser.cloneWorkspace(sourceKey, targetKey);
+            return send(res, 201, { session: await cloned.status() });
+          }
+          expect(...(rawId === "clone" ? ["DELETE", "POST"] : ["DELETE"]));
+          await browser.deleteWorkspace(decode(rawId));
+          return send(res, 200, { ok: true });
+        }
+      }
       if (root !== "sessions") fail("NOT_FOUND", "Route not found");
       if (parts.length === 1) {
         expect("GET", "POST");
@@ -374,6 +400,16 @@ function makeHandler(
         if (method === "GET") return send(res, 200, s.listTabGroups());
         const { name, isolated } = await body();
         return send(res, 201, await s.createTabGroup(name, { isolated }));
+      }
+      if (
+        action === "groups" &&
+        parts.length === 5 &&
+        ["handoff", "resume"].includes(verb)
+      ) {
+        expect("POST");
+        if (verb === "handoff") await s.handoffGroup(decode(rawTab));
+        else await s.resumeGroup(decode(rawTab));
+        return send(res, 200, { ok: true });
       }
       if (action === "groups" && parts.length === 4) {
         expect("DELETE");

@@ -175,11 +175,20 @@ async function workspaceConsumer(
     isolation: "context",
     restore: true,
   });
+  await browser.listSavedWorkspaces();
+  await client.listWorkspaces();
+  await client.cloneWorkspace("demo", "clone");
+  await client.deleteWorkspace("clone");
   for (const session of [workspace, remote]) {
     const group = await session.createTabGroup("account", { isolated: true });
-    const tabId = await session.newTab(undefined, { groupId: group.groupId });
+    const tabId = await session.newTab(undefined, {
+      groupId: group.groupId,
+      activate: false,
+    });
     await session.tab(tabId).take("viewer");
     await session.release("viewer", { tabId });
+    await session.handoffGroup(group.groupId);
+    await session.resumeGroup(group.groupId);
     await session.parallel([{ tabId, method: "evaluate", args: ["1+1"] }], {
       maxConcurrency: 1,
     });

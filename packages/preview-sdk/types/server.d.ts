@@ -3,8 +3,12 @@ import type {
   OpenSessionOptions,
   PreviewBrowser,
   PreviewBrowserOptions,
+  SavedWorkspace,
 } from "./index.js";
 
+export interface WorkspaceListResponse {
+  workspaces: SavedWorkspace[];
+}
 export type HttpWorkspaceOptions = Pick<
   OpenSessionOptions,
   | "viewport"

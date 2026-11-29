@@ -18,7 +18,7 @@ import type {
   TabInfo,
   ViewerInputEvent,
 } from "./index.js";
-import type { HttpWorkspaceOptions } from "./server.js";
+import type { HttpWorkspaceOptions, WorkspaceListResponse } from "./server.js";
 import type { Buffer } from "node:buffer";
 export {
   PreviewSdkError,
@@ -95,6 +95,12 @@ export class PreviewClient {
     key: string,
     options?: HttpWorkspaceOptions,
   ): Promise<RemotePreviewSession>;
+  listWorkspaces(): Promise<WorkspaceListResponse["workspaces"]>;
+  cloneWorkspace(
+    sourceKey: string,
+    targetKey: string,
+  ): Promise<RemotePreviewSession>;
+  deleteWorkspace(key: string): Promise<Ok>;
   list(): Promise<SessionStatus[]>;
   session(id: string): RemotePreviewSession;
   get(id: string): Promise<RemotePreviewSession>;
@@ -128,6 +134,8 @@ export class RemotePreviewSession {
     options?: { isolated?: boolean },
   ): Promise<TabGroup>;
   listTabGroups(): Promise<TabGroup[]>;
+  handoffGroup(id: string): Promise<Ok>;
+  resumeGroup(id: string): Promise<Ok>;
   closeTabGroup(id: string): Promise<Ok>;
   saveState(): Promise<Ok>;
   parallel(

@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { observeStorage } from "./checkpoint.mjs";
 import { SessionControl } from "./session-control.mjs";
 import {
   PreviewSdkError,
@@ -53,6 +54,9 @@ export class PreviewTab extends EventEmitter {
     });
     this.#cast = new Screencast(this);
     this.#register(page, id);
+    this.sessionStorageByOrigin = Object.create(null);
+    this.storageObserver = observeStorage(this);
+    this.storageObserver.catch(() => {}); // A popup can close during CDP attachment.
   }
   restoreId(id) {
     this.#active.id = id;

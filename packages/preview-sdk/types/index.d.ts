@@ -31,6 +31,13 @@ export interface ScreencastOptions {
 }
 export type WorkspaceIsolation = "profile" | "context";
 export type Metadata = Record<string, unknown>;
+export interface SavedWorkspace {
+  key: string;
+  isolation: WorkspaceIsolation;
+  active: boolean;
+  id?: string;
+  metadata?: Metadata;
+}
 export interface TabGroup {
   groupId: string;
   name: string;
@@ -383,6 +390,7 @@ export class PreviewBrowser extends PreviewEmitter<{
     options?: OpenSessionOptions,
   ): Promise<PreviewSession>;
   getWorkspace(idOrKey: string): PreviewSession | undefined;
+  listSavedWorkspaces(): Promise<SavedWorkspace[]>;
   listWorkspaces(): PreviewSession[];
   deleteWorkspace(key: string): Promise<void>;
   cloneWorkspace(sourceKey: string, targetKey: string): Promise<PreviewSession>;
@@ -417,6 +425,8 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
     name: string,
     options?: { isolated?: boolean },
   ): Promise<TabGroup>;
+  handoffGroup(id: string): Promise<void>;
+  resumeGroup(id: string): Promise<void>;
   closeTabGroup(id: string): Promise<void>;
   listTabGroups(): TabGroup[];
   tab(id: string): PreviewTab;
@@ -518,7 +528,7 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
   tabs(): TabInfo[];
   newTab(
     url?: string,
-    opts?: NavigateOptions & { groupId?: string },
+    opts?: NavigateOptions & { groupId?: string; activate?: boolean },
   ): Promise<string>;
   selectTab(id: string, opts?: ActionControlOptions): Promise<string>;
   closeTab(id: string, opts?: ActionControlOptions): Promise<void>;

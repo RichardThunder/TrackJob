@@ -83,11 +83,15 @@ export async function scenario(mode) {
     });
     let [s, other] = spaces;
     const engines = new Set(spaces.map((w) => w.context.browser()));
+    const mainProcesses = new Set();
     const processes = new Set();
     for (const engine of engines) {
       const cdp = await engine.newBrowserCDPSession();
       const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
-      for (const item of processInfo) processes.add(item.id);
+      for (const item of processInfo) {
+        processes.add(item.id);
+        if (item.type === "browser") mainProcesses.add(item.id);
+      }
       await cdp.detach();
     }
     await Promise.all(spaces.map((w) => w.navigate(site.url)));
@@ -176,6 +180,7 @@ export async function scenario(mode) {
       serial3TabsMs,
       parallelSpeedup: serial3TabsMs / parallel3TabsMs,
       restartRestoreMs,
+      activeChromiumMainProcesses: mainProcesses.size,
       activeChromiumProcesses: processes.size,
       isolationChecks: {
         cookies: true,
