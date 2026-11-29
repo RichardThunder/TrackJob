@@ -1,172 +1,115 @@
-import { randomUUID, createHash } from "node:crypto";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
-import { SessionControl } from "./session-control.mjs";
+import {
+  BrowserControlInterrupted,
+  BrowserSessionNotFoundError,
+} from "./errors.mjs";
+import { duration, requireInput } from "./actions.mjs";
+import { resolveViewport } from "./presets.mjs";
+import { PreviewSession } from "./session.mjs";
 
-export { BrowserControlInterrupted } from "./session-control.mjs";
+export * from "./errors.mjs";
+export * from "./presets.mjs";
+export { SessionControl } from "./session-control.mjs";
+export { PreviewSession };
 
-export class PreviewBrowser {
+function validateTimeouts({ timeoutMs, viewerTimeoutMs }) {
+  duration(timeoutMs);
+  requireInput(
+    Number.isSafeInteger(viewerTimeoutMs) &&
+      viewerTimeoutMs >= 1 &&
+      viewerTimeoutMs <= 2147483647,
+    "Invalid viewerTimeoutMs",
+  );
+}
+
+export class PreviewBrowser extends EventEmitter {
   #byId = new Map();
   #byKey = new Map();
+  #closed = false;
+  #opening = new Map();
 
-  constructor({ profileRoot, launchOptions = {}, viewport = { width: 1120, height: 740 } }) {
+  constructor({ profileRoot, launchOptions = {}, viewport, ...options } = {}) {
+    super();
     if (!profileRoot) throw new Error("profileRoot is required");
     this.profileRoot = resolve(profileRoot);
     this.launchOptions = launchOptions;
-    this.viewport = viewport;
+    this.viewport = resolveViewport(viewport);
+    this.options = { timeoutMs: 20000, viewerTimeoutMs: 25000, ...options };
+    validateTimeouts(this.options);
   }
-
-  async open(key) {
-    const existing = this.#byKey.get(key);
-    if (existing) return existing;
-    const pending = this.#launch(key);
-    this.#byKey.set(key, pending);
+  async open(key, options = {}) {
+    if (this.#closed) throw new BrowserControlInterrupted({ reason: "closed" });
+    const existing = this.#byKey.get(key) ?? this.#opening.get(key);
+    if (existing) {
+      validateTimeouts({ ...this.options, ...options });
+      return existing;
+    }
+    const pending = this.#launch(key, options);
+    this.#opening.set(key, pending);
     try {
       return await pending;
-    } catch (error) {
-      this.#byKey.delete(key);
-      throw error;
+    } finally {
+      this.#opening.delete(key);
     }
   }
-
-  async #launch(key) {
-    const directory = resolve(this.profileRoot, createHash("sha256").update(key).digest("hex"));
+  async #launch(key, overrides) {
+    const options = { ...this.options, ...overrides };
+    validateTimeouts(options);
+    const directory = resolve(
+      this.profileRoot,
+      createHash("sha256").update(key).digest("hex"),
+    );
     await mkdir(directory, { recursive: true, mode: 0o700 });
+    const viewport = resolveViewport(overrides.viewport ?? this.viewport);
     const context = await chromium.launchPersistentContext(directory, {
-      viewport: this.viewport,
-      timeout: 20_000,
+      timeout: options.timeoutMs,
       acceptDownloads: false,
       ...this.launchOptions,
+      ...overrides.launchOptions,
+      viewport,
     });
     try {
-      context.setDefaultTimeout(10_000);
-      context.setDefaultNavigationTimeout(15_000);
-      const page = context.pages()[0] ?? await context.newPage();
-      const cdp = await context.newCDPSession(page);
-      const session = new PreviewSession(context, page, cdp, this.viewport);
+      context.setDefaultTimeout(options.timeoutMs);
+      context.setDefaultNavigationTimeout(options.timeoutMs);
+      if (!context.pages().length) await context.newPage();
+      const session = new PreviewSession(context, key, viewport, options);
       this.#byId.set(session.id, session);
-      context.once("close", () => {
+      this.#byKey.set(key, session);
+      session.once("close", () => {
         this.#byId.delete(session.id);
         this.#byKey.delete(key);
+        this.emit("session:close", session);
       });
+      this.emit("session:open", session);
       return session;
     } catch (error) {
       await context.close();
       throw error;
     }
   }
-
   get(id) {
     return this.#byId.get(id);
   }
-
-  async close() {
-    const sessions = await Promise.allSettled(this.#byKey.values());
-    await Promise.allSettled(sessions.flatMap((r) => r.status === "fulfilled" ? [r.value.close()] : []));
+  getByKey(key) {
+    return this.#byKey.get(key);
   }
-}
-
-class PreviewSession {
-  #frame = null;
-  #capture = null;
-  #seen = 0;
-  #paused = false;
-  #viewerTimeout = null;
-
-  constructor(context, page, cdp, viewport) {
-    this.id = "preview:" + randomUUID();
-    this.context = context;
-    this.page = page;
-    context.once("close", () => clearTimeout(this.#viewerTimeout));
-    this.cdp = cdp;
-    this.viewport = viewport;
-    this.control = new SessionControl("runner");
-    cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
-      this.#frame = { sequence: ++this.#seen, jpeg: data };
-      void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-    });
+  list() {
+    return [...this.#byId.values()];
   }
-
-  #renewViewer(viewer) {
-    if (!viewer || this.control.controller !== viewer) return;
-    clearTimeout(this.#viewerTimeout);
-    this.#viewerTimeout = setTimeout(() => {
-      void this.control.disconnect(viewer).catch(() => {});
-    }, 25_000);
-    this.#viewerTimeout.unref();
-  }
-
-  async view(after = 0, viewer = null) {
-    this.#renewViewer(viewer);
-    // T3 Preview also uses Chromium's screencast frames and acknowledges each frame.
-    this.#capture ??= this.cdp.send("Page.startScreencast", {
-      format: "jpeg",
-      quality: 65,
-      maxWidth: this.viewport.width,
-      maxHeight: this.viewport.height,
-    }).catch((error) => {
-      this.#capture = null;
-      throw error;
-    });
-    await this.#capture;
-    return {
-      frame: this.#frame?.sequence > after ? this.#frame : null,
-      owner: this.control.controller,
-      paused: this.#paused,
-      viewport: this.viewport,
-    };
-  }
-
-  async agent(run, { resume = false } = {}) {
-    if (this.#paused && !resume) throw new Error("浏览器等待人工处理");
-    return this.control.agent("runner", async () => {
-      if (this.#paused && !resume) throw new Error("浏览器等待人工处理");
-      if (resume) this.#paused = false;
-      return run(this.page);
-    }, performance.now() + 20_000);
-  }
-
-  async handoff() {
-    this.#paused = true;
-    await this.control.system(async () => {});
-  }
-
-  async take(viewer) {
-    await this.control.take(viewer);
-    this.#paused = true;
-    this.#renewViewer(viewer);
-  }
-
-  async release(viewer) {
-    await this.control.release(viewer);
-  }
-
-  async input(viewer, event) {
-    this.#renewViewer(viewer);
-    await this.control.human(viewer, async () => {
-      switch (event.type) {
-        case "click":
-          await this.page.mouse.click(event.x, event.y);
-          break;
-        case "wheel":
-          await this.page.mouse.move(event.x, event.y);
-          await this.page.mouse.wheel(event.dx, event.dy);
-          break;
-        case "key":
-          await this.page.keyboard.press(event.key);
-          break;
-        case "text":
-          await this.page.keyboard.insertText(event.text);
-          break;
-        default:
-          throw new Error("Unsupported viewer input");
-      }
-    });
-  }
-
-  async close() {
-    await this.control.close();
-    await this.context.close();
+  async close(id) {
+    if (id !== undefined) {
+      const session = this.get(id);
+      if (!session) throw new BrowserSessionNotFoundError(id);
+      return session.close();
+    }
+    this.#closed = true;
+    while (this.#opening.size || this.#byId.size) {
+      await Promise.allSettled(this.#opening.values());
+      await Promise.all(this.list().map((session) => session.close()));
+    }
   }
 }

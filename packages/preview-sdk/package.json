@@ -4,8 +4,34 @@
   "description": "Embeddable Chromium sessions and human handoff adapted from T3 Code Preview",
   "license": "MIT",
   "type": "module",
-  "engines": {"node": ">=22"},
-  "exports": "./src/index.mjs",
-  "files": ["src", "LICENSE", "README.md"],
-  "dependencies": {"playwright": "1.58.2"}
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./server": {
+      "types": "./types/server.d.ts",
+      "default": "./src/server.mjs"
+    },
+    "./client": {
+      "types": "./types/client.d.ts",
+      "default": "./src/client.mjs"
+    }
+  },
+  "files": [
+    "src",
+    "types",
+    "LICENSE",
+    "README.md"
+  ],
+  "dependencies": {
+    "playwright": "1.58.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "types": "./types/index.d.ts"
 }
