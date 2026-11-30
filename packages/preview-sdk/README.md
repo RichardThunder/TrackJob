@@ -7,6 +7,7 @@ Embed a Chromium session that an automation runner and a human can operate in tu
 | `trackjob-preview-sdk` | Own the Playwright browser contexts, automate pages, observe events and coordinate access with `SessionControl`. |
 | `trackjob-preview-sdk/server` | Expose that core through a Node HTTP handler or standalone HTTP/SSE server. |
 | `trackjob-preview-sdk/client` | Call a running server with fetch and consume its event stream with an async iterator. |
+| `trackjob-preview-sdk/mcp` | Expose Preview workspaces and browser controls to an MCP client. |
 
 ### Installation and Chromium
 
@@ -22,7 +23,7 @@ npm install trackjob-preview-sdk@0.2.0
 
 On the browser host, run `npx playwright install chromium`. For a headless-only installation use `npx playwright install --only-shell chromium`. To use an existing compatible browser, set `launchOptions: { executablePath: "/absolute/path/to/chromium" }` on the browser host.
 
-All three entry points publish ESM and TypeScript declarations. For TypeScript use NodeNext module resolution and current Node ambient types in the consuming project. The remote client needs fetch and Buffer. Only the host launches Chromium.
+All four entry points publish ESM and TypeScript declarations. For TypeScript use NodeNext module resolution and current Node ambient types in the consuming project. The remote client needs fetch and Buffer. Only the host launches Chromium.
 
 ### Standalone CLI
 
@@ -49,6 +50,61 @@ Flags override environment variables. When two variables appear, the first takes
 | `--viewer-timeout-ms` | `PREVIEW_VIEWER_TIMEOUT_MS` | 25000 ms |
 | `--help`, `-h` | — | Print usage. |
 | `--version`, `-v` | — | Print package version. |
+
+### MCP server
+
+`preview-sdk-mcp` serves MCP over stdio. Install Chromium for local mode. Remote mode connects to a running Preview HTTP server and uses that host's browser, workspace storage, and policies.
+
+```sh
+npx preview-sdk-mcp --profile-root ./profiles --allowed-origins https://example.com
+# With PREVIEW_TOKEN set in the environment
+npx preview-sdk-mcp --server-url http://127.0.0.1:8003
+```
+
+Flags override environment variables. Local mode also accepts `--upload-root`, `--isolation`, `--chromium`, `--viewport`, `--timeout-ms`, and `--viewer-timeout-ms`. In remote mode, `PREVIEW_URL` can select the host, `PREVIEW_TOKEN` supplies its bearer token, and `--request-timeout-ms` or `PREVIEW_REQUEST_TIMEOUT_MS` controls request timeouts. Run `preview-sdk-mcp --help` for the complete flag and environment list.
+
+This client configuration assumes the package is installed in the project.
+
+```json
+{
+  "mcpServers": {
+    "preview": {
+      "command": "/absolute/path/to/node_modules/.bin/preview-sdk-mcp",
+      "args": ["--profile-root", "/absolute/path/to/profiles"],
+      "env": {
+        "PREVIEW_ALLOWED_ORIGINS": "https://example.com",
+        "PREVIEW_UPLOAD_ROOT": "/absolute/path/to/uploads"
+      }
+    }
+  }
+}
+```
+
+For a remote configuration, use `["--server-url", "http://127.0.0.1:8003"]` as the arguments and provide `PREVIEW_TOKEN` through the client's environment or secret store.
+
+```js
+import { createPreviewMcpServer } from "trackjob-preview-sdk/mcp";
+
+const mcp = createPreviewMcpServer({
+  browserOptions: { profileRoot: "./profiles", allowedOrigins: ["https://example.com"] },
+});
+try {
+  await mcp.connectStdio().closed;
+} finally {
+  await mcp.close();
+}
+```
+
+Supply exactly one of `browserOptions`, an existing `browser`, `clientOptions`, or an existing `client`. Use `handleMessage(message)` to dispatch a parsed JSON-RPC message without stdio. Closing the adapter closes a browser it created from `browserOptions`. For an injected browser, pass `close({ closeBrowser: true })` to close it explicitly. Remote HTTP servers and their sessions remain available after the adapter disconnects.
+
+| Tools | Operations |
+| --- | --- |
+| `preview_workspace_list`, `preview_workspace_clone`, `preview_workspace_delete`, `preview_session_open`, `preview_session_close`, `preview_state` | Find, open, close, clone, delete, or save a workspace and update its metadata. |
+| `preview_status`, `preview_snapshot`, `preview_screenshot`, `preview_wait_for` | Inspect page state and element references, capture images, or wait for a page condition. Images are MCP image blocks. |
+| `preview_navigate`, `preview_history`, `preview_act`, `preview_evaluate`, `preview_dialog` | Navigate, interact with elements, run page JavaScript, or handle browser dialogs. |
+| `preview_tabs`, `preview_tab_groups`, `preview_parallel`, `preview_viewport`, `preview_handoff` | Manage tabs and isolated groups, run batch operations, change appearance, or transfer control to a human. |
+
+Use `preview://workspaces` and `preview://sessions` to discover saved workspaces and live sessions. Read `preview://sessions/{sessionId}/status` with a URL-encoded session ID for current status. Tools accept a live session ID or workspace key. Omitting it uses the last workspace opened or cloned through MCP, or the sole live session if one exists. Tab-scoped tools accept `tabId` to operate on a background tab.
 
 ### Standalone Docker server
 

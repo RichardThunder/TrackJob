@@ -19,6 +19,10 @@
     "./client": {
       "types": "./types/client.d.ts",
       "default": "./src/client.mjs"
+    },
+    "./mcp": {
+      "types": "./types/mcp.d.ts",
+      "default": "./src/mcp.mjs"
     }
   },
   "files": [
@@ -55,9 +59,11 @@
     "sdk",
     "workspaces",
     "sse",
-    "t3-code"
+    "t3-code",
+    "mcp"
   ],
   "bin": {
-    "preview-sdk-server": "./bin/preview-sdk-server.mjs"
+    "preview-sdk-server": "./bin/preview-sdk-server.mjs",
+    "preview-sdk-mcp": "./bin/preview-sdk-mcp.mjs"
   }
 }

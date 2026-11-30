@@ -1,4 +1,4 @@
-// Compile-only consumer. Import all three public entry points through NodeNext exports.
+// Compile-only consumer. Import all four public entry points through NodeNext exports.
 import {
   PreviewBrowser,
   PreviewSession,
@@ -25,6 +25,14 @@ import {
   remoteError,
   BrowserActionError as RemoteActionError,
 } from "trackjob-preview-sdk/client";
+
+import {
+  createPreviewMcpServer,
+  MCP_PROTOCOL_VERSIONS,
+  MCP_TOOL_DEFINITIONS,
+  type McpToolName,
+  type PreviewMcpServer,
+} from "trackjob-preview-sdk/mcp";
 
 async function consumer(url: string) {
   const browser = new PreviewBrowser({
@@ -201,4 +209,29 @@ async function workspaceConsumer(
     await session.setMetadata({ label: "demo" });
     await session.saveState();
   }
+}
+
+async function mcpConsumer(browser: PreviewBrowser, client: PreviewClient) {
+  const server: PreviewMcpServer = createPreviewMcpServer({ browser });
+  const remote = createPreviewMcpServer({ client });
+  const protocolVersion = MCP_PROTOCOL_VERSIONS[0];
+  const toolName: McpToolName = MCP_TOOL_DEFINITIONS[0].name;
+  await server.handleMessage({
+    jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion },
+  });
+  const response = await remote.handleMessage({
+    jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: toolName },
+  });
+  if (response && "result" in response && "content" in response.result) {
+    for (const block of response.result.content)
+      if (block.type === "image") block.data.toUpperCase();
+  }
+  const transport = server.connectStdio({ maxMessageBytes: 65536 });
+  await transport.close();
+  await transport.closed;
+  await server.close({ closeBrowser: false });
+  // @ts-expect-error A server accepts exactly one backend.
+  createPreviewMcpServer({ browser, client });
+  // @ts-expect-error The tool catalog exposes immutable schemas.
+  server.tools[0].inputSchema.properties.sessionId.type = "boolean";
 }
