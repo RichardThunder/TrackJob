@@ -533,3 +533,17 @@ test("closeTab checks pause and shared deadline before structural queue releases
   await session.closeTab(pausedTab, { resume: true });
   await session.closeTab(timedTab);
 });
+
+test("browser.close() started from session:close retains an unwinding checkpoint error", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  session.metadata = { circular: session };
+  let browserShutdown;
+  browser.once("session:close", () => {
+    browserShutdown = browser.close();
+  });
+  await assert.rejects(session.close(), /circular/i);
+  assert.ok(browserShutdown);
+  await assert.rejects(browserShutdown, /circular/i);
+  assert.equal(engine.isConnected(), false);
+});

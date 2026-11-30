@@ -53,7 +53,7 @@ export class PreviewBrowser extends EventEmitter {
       return this.open(key, options);
     }
     if (this.#closing.has(key)) {
-      await this.#closing.get(key);
+      await this.#closing.get(key).catch(() => {});
       return this.open(key, options);
     }
     const existing = this.#byKey.get(key) ?? this.#opening.get(key);
@@ -160,10 +160,11 @@ export class PreviewBrowser extends EventEmitter {
         directory,
         newContext,
         onClosing: (work) => {
-          const settled = work
-            .catch(() => {})
-            .finally(() => this.#closing.delete(key));
-          this.#closing.set(key, settled);
+          const tracked = work.finally(() => {
+            if (this.#closing.get(key) === tracked) this.#closing.delete(key);
+          });
+          void tracked.catch(() => {});
+          this.#closing.set(key, tracked);
         },
       });
       await session.initialize(state);
