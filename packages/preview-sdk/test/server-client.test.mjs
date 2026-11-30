@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { PreviewBrowser } from "../src/index.mjs";
@@ -516,4 +516,62 @@ test("action shorthands forward only control options separately", async (t) => {
     assert.equal(action.type, method);
     assert.deepEqual(forwarded, controls);
   }
+});
+
+test("slow SSE subscribers are removed before the next console write", async () => {
+  const { EventEmitter } = await import("node:events");
+  const session = Object.assign(new EventEmitter(), {
+    status: async () => ({}),
+    control: { assertOpen() {} },
+  });
+  const req = Object.assign(new EventEmitter(), {
+    method: "GET",
+    url: "/sessions/id/events?frames=1",
+    headers: {},
+  });
+  const messages = [];
+  const res = Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    setHeader() {},
+    writeHead() {},
+    write(message) {
+      messages.push(message);
+    },
+    destroy() {
+      this.destroyed = true;
+    },
+  });
+  const handler = createPreviewHttpHandler(
+    { get: () => session },
+    { allowUnauthenticated: true, maxSseBufferBytes: 32 },
+  );
+  await handler(req, res);
+  assert.match(messages[0], /event: status/);
+  res.writableLength = 33;
+  session.emit("console", { text: "dropped" });
+  assert.equal(res.destroyed, true);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(session.eventNames(), []);
+  assert.equal(req.listenerCount("close"), 0);
+  assert.equal(res.listenerCount("close"), 0);
+});
+
+test("container healthcheck uses the preview port and normalized base path", async (t) => {
+  const { service } = await setup(t);
+  const { exec } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const dockerfile = await readFile(
+    new URL("../Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const [, command] = dockerfile.match(/^HEALTHCHECK .*? CMD (.+)$/m);
+  await promisify(exec)(command, {
+    env: {
+      ...process.env,
+      PREVIEW_PORT: new URL(service.url).port,
+      PORT: "1",
+      PREVIEW_BASE_PATH: "///preview///",
+    },
+    timeout: 5000,
+  });
 });

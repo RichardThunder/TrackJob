@@ -71,7 +71,14 @@ function send(res, status, body) {
   res.end(json);
 }
 
-async function streamEvents(req, res, session, query, interval) {
+async function streamEvents(
+  req,
+  res,
+  session,
+  query,
+  interval,
+  maxSseBufferBytes,
+) {
   const status = await session.status();
   if (res.destroyed) return;
   session.control.assertOpen();
@@ -85,7 +92,7 @@ async function streamEvents(req, res, session, query, interval) {
       "event: " + name + "\ndata: " + JSON.stringify(data ?? null) + "\n\n",
     );
   }
-  emit("status", status);
+
   const events = [
     "state",
     "dialog",
@@ -98,6 +105,7 @@ async function streamEvents(req, res, session, query, interval) {
   if (query.get("frames") === "1") events.push("frame");
   const viewer = query.get("viewer");
   const timer = setInterval(() => {
+    if (overflow()) return;
     if (!res.writableNeedDrain) res.write(": ping\n\n");
     if (viewer && session.control.controller === viewer)
       session.renewViewerLease(viewer);
@@ -109,8 +117,17 @@ async function streamEvents(req, res, session, query, interval) {
     req.off("close", cleanup);
     res.off("close", cleanup);
   }
+  function overflow() {
+    if (!res.destroyed && res.writableLength <= maxSseBufferBytes) return false;
+    cleanup();
+    res.destroy();
+    return true;
+  }
+  if (overflow()) return;
+  emit("status", status);
   for (const name of events) {
     const fn = (data) => {
+      if (name !== "close" && overflow()) return;
       if (name === "frame" && res.writableNeedDrain) return;
       emit(name, data);
       if (name === "close") {
@@ -205,6 +222,7 @@ function configuration({
   allowUnauthenticated,
   basePath = "",
   maxBodyBytes = 256 * 1024,
+  maxSseBufferBytes = 1024 * 1024,
   sseHeartbeatMs = 15000,
   corsOrigin,
 }) {
@@ -215,6 +233,8 @@ function configuration({
   if (!secret && allowUnauthenticated !== true)
     throw new BrowserInvalidInputError("A bearer token is required");
   if (
+    !Number.isSafeInteger(maxSseBufferBytes) ||
+    maxSseBufferBytes < 0 ||
     !Number.isSafeInteger(maxBodyBytes) ||
     maxBodyBytes < 0 ||
     !Number.isSafeInteger(sseHeartbeatMs) ||
@@ -227,6 +247,7 @@ function configuration({
     secret,
     prefix: ("/" + basePath).replace(/^\/+/, "/").replace(/\/+$/, ""),
     maxBodyBytes,
+    maxSseBufferBytes,
     sseHeartbeatMs,
     corsOrigin,
   };
@@ -234,7 +255,14 @@ function configuration({
 
 function makeHandler(
   browser,
-  { secret, prefix, maxBodyBytes, sseHeartbeatMs, corsOrigin },
+  {
+    secret,
+    prefix,
+    maxBodyBytes,
+    maxSseBufferBytes,
+    sseHeartbeatMs,
+    corsOrigin,
+  },
 ) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -365,6 +393,7 @@ function makeHandler(
           searchParams.has("tabId") ? s.tab(searchParams.get("tabId")) : s,
           searchParams,
           sseHeartbeatMs,
+          maxSseBufferBytes,
         );
       }
       if (action === "tabs") {

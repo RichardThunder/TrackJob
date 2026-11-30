@@ -43,6 +43,12 @@ async function consumer(url: string) {
   const s: PreviewSession = await browser.open("demo", {
     viewport: VIEWPORT_PRESETS.desktop,
   });
+  // @ts-expect-error The active tab exposes its control through a getter.
+  s.control = s.control;
+  // @ts-expect-error Resizing must also update the underlying page.
+  s.viewport = { width: 800, height: 600 };
+  // @ts-expect-error Appearance must also update the underlying page.
+  s.colorScheme = "dark";
   const ctrl: SessionControl = s.control;
   ctrl.observe(() => ctrl.generation);
   await ctrl.agent("runner", async () => ctrl.controller);

@@ -410,10 +410,10 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
   context: BrowserContext;
   id: string;
   key: string;
-  viewport: ViewportSize;
+  readonly viewport: ViewportSize;
   options: SessionOptions;
-  colorScheme: ColorScheme;
-  control: SessionControl;
+  readonly colorScheme: ColorScheme;
+  readonly control: SessionControl;
   refSequence: number;
   readonly paused: boolean;
   readonly page: Page;
@@ -572,6 +572,8 @@ export class PreviewSession extends PreviewEmitter<SessionEvents> {
 
 export type PreviewTab = Pick<
   PreviewSession,
+  | "viewport"
+  | "colorScheme"
   | "on"
   | "off"
   | "once"

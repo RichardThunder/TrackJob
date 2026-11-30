@@ -31,6 +31,7 @@ export class PreviewBrowser extends EventEmitter {
   #byId = new Map();
   #byKey = new Map();
   #engine;
+  #closing = new Map();
   #closed = false;
   #maintenance = new Map();
   #opening = new Map();
@@ -48,6 +49,10 @@ export class PreviewBrowser extends EventEmitter {
     if (this.#closed) throw new BrowserControlInterrupted({ reason: "closed" });
     if (this.#maintenance.has(key)) {
       await this.#maintenance.get(key);
+      return this.open(key, options);
+    }
+    if (this.#closing.has(key)) {
+      await this.#closing.get(key);
       return this.open(key, options);
     }
     const existing = this.#byKey.get(key) ?? this.#opening.get(key);
@@ -75,6 +80,12 @@ export class PreviewBrowser extends EventEmitter {
             if (err.code !== "ENOENT") throw err;
             return null;
           });
+    requireInput(
+      !state ||
+        overrides.isolation === undefined ||
+        overrides.isolation === state.isolation,
+      `Workspace uses ${state?.isolation} isolation. Pass restore: false to switch modes.`,
+    );
     const isolation =
       overrides.isolation ??
       state?.isolation ??
@@ -88,11 +99,28 @@ export class PreviewBrowser extends EventEmitter {
       overrides.viewport ?? state?.viewport ?? this.viewport,
     );
     const launchOptions = { ...this.launchOptions, ...overrides.launchOptions };
-    const engine = () =>
-      (this.#engine ??= chromium.launch(launchOptions).catch((err) => {
-        this.#engine = undefined;
-        throw err;
-      }));
+    const engine = async () => {
+      for (;;) {
+        if (!this.#engine) {
+          const pending = chromium.launch(launchOptions).then((browser) => {
+            browser.once("disconnected", () => {
+              if (this.#engine === pending) this.#engine = undefined;
+            });
+            return browser;
+          });
+          this.#engine = pending;
+        }
+        const pending = this.#engine;
+        try {
+          const browser = await pending;
+          if (browser.isConnected()) return browser;
+        } catch (error) {
+          if (this.#engine === pending) this.#engine = undefined;
+          throw error;
+        }
+        if (this.#engine === pending) this.#engine = undefined;
+      }
+    };
     let context;
     const newContext = async (storageFile) => {
       const browser = context?.browser() ?? (await engine());
@@ -130,6 +158,12 @@ export class PreviewBrowser extends EventEmitter {
         isolation,
         directory,
         newContext,
+        onClosing: (work) => {
+          const settled = work
+            .catch(() => {})
+            .finally(() => this.#closing.delete(key));
+          this.#closing.set(key, settled);
+        },
       });
       await session.initialize(state);
       this.#byId.set(session.id, session);
@@ -268,10 +302,23 @@ export class PreviewBrowser extends EventEmitter {
       return session.close();
     }
     this.#closed = true;
-    while (this.#opening.size || this.#byId.size) {
+    let failure;
+    try {
       await Promise.allSettled(this.#opening.values());
-      await Promise.all(this.list().map((session) => session.close()));
+      const results = await Promise.allSettled(
+        this.list().map((session) => session.close()),
+      );
+      failure = results.find((result) => result.status === "rejected");
+      await Promise.all(this.#closing.values());
+    } finally {
+      const engine = this.#engine;
+      this.#engine = undefined;
+      try {
+        await (await engine)?.close();
+      } catch (error) {
+        if (!failure) throw error;
+      }
     }
-    await (await this.#engine)?.close();
+    if (failure) throw failure.reason;
   }
 }

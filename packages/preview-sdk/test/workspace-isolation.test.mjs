@@ -1,3 +1,5 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { scenario } from "./workspace-scenario.mjs";
 for (const mode of ["profile", "context"])
@@ -184,29 +186,228 @@ test("cross-origin sessionStorage rehydrates once per tab and origin", async (t)
   assert.equal(await reopened.tab(first).evaluate("sessionStorage.length"), 0);
 });
 
-test("restored drafts notify bubbling input and change listeners", async (t) => {
-  const { session, browser, url } = await fixture(t);
-  const { createServer } = await import("node:http");
-  const site = createServer((_req, res) => {
-    res.setHeader("Content-Type", "text/html");
-    res.end(`<input id="draft"><script>
+test(
+  "restored drafts notify bubbling input and change listeners despite a modal",
+  { timeout: 15000 },
+  async (t) => {
+    const { session, browser, url } = await fixture(t);
+    const { createServer } = await import("node:http");
+    const site = createServer((_req, res) => {
+      res.setHeader("Content-Type", "text/html");
+      res.end(`<input id="draft"><script>
     window.edits = [];
+    document.addEventListener("input", () => { if (window.triggerModal !== false) alert("restoring"); });
     for (const type of ["input","change"]) document.addEventListener(type, e => edits.push([type,e.target.value]));
     </script>`);
-  });
-  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
-  t.after(() => site.close());
-  const origin = "http://127.0.0.1:" + site.address().port;
-  browser.options.allowedOrigins = session.options.allowedOrigins = [
-    origin,
-    url,
-  ];
-  await session.navigate(origin);
-  await session.fill("#draft", "unfinished");
+    });
+    await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+    t.after(() => site.close());
+    const origin = "http://127.0.0.1:" + site.address().port;
+    browser.options.allowedOrigins = session.options.allowedOrigins = [
+      origin,
+      url,
+    ];
+    await session.navigate(origin);
+    await session.evaluate("window.triggerModal = false");
+    await session.fill("#draft", "unfinished");
+    await session.close();
+    const restored = await browser.open("test");
+    assert.deepEqual(await restored.evaluate("edits"), [
+      ["input", "unfinished"],
+      ["change", "unfinished"],
+    ]);
+  },
+);
+
+test(
+  "restore preserves healthy tabs alongside unreachable and timed-out tabs and missing groups",
+  { timeout: 15000 },
+  async (t) => {
+    const { browser, session, url } = await fixture(t, {
+      isolation: "context",
+    });
+    const first = session.activeTabId;
+    await session.fill("#name", "healthy");
+    const broken = await session.newTab();
+    const stalled = await session.newTab();
+    await session.close();
+    const file = join(browser.directory("test"), "checkpoint.json");
+    const state = JSON.parse(await readFile(file));
+    state.tabs.find((tab) => tab.tabId === first).groupId = "deleted";
+    state.tabs.find((tab) => tab.tabId === broken).url = url + "/fail";
+    state.tabs.find((tab) => tab.tabId === stalled).url = url + "/stall";
+    await writeFile(file, JSON.stringify(state));
+    const restored = await browser.open("test", {
+      timeoutMs: 1500,
+      urlPolicy: (href) =>
+        href.endsWith("/stall") ? new Promise(() => {}) : true,
+    });
+    assert.equal(
+      await restored
+        .tab(first)
+        .evaluate("document.querySelector('#name').value"),
+      "healthy",
+    );
+    assert.equal(restored.tab(first).groupId, "default");
+    for (const id of [broken, stalled]) {
+      assert.equal(
+        await restored.tab(id).evaluate("location.href"),
+        "about:blank",
+      );
+    }
+    await restored.close();
+  },
+);
+
+test("tab creation rechecks membership and concurrent group closes leave a live tab", async (t) => {
+  const { browser, session, url } = await fixture(t);
+  const first = session.activeTabId;
+  const group = await session.createTabGroup("closing");
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  session.options.urlPolicy = () => {
+    entered.resolve();
+    return release.promise;
+  };
+  const creating = session.newTab(url, { groupId: group.groupId });
+  await entered.promise;
+  await session.closeTabGroup(group.groupId);
+  release.resolve(true);
+  await assert.rejects(creating, { code: "INVALID_INPUT" });
+
+  const groups = await Promise.all(
+    ["one", "two"].map((name) => session.createTabGroup(name)),
+  );
+  await Promise.all(
+    groups.map(({ groupId }) => session.newTab(undefined, { groupId })),
+  );
+  await session.closeTab(first);
+  await Promise.all(
+    groups.map(({ groupId }) => session.closeTabGroup(groupId)),
+  );
+  assert.equal((await session.status()).tabs.length, 1);
   await session.close();
-  const restored = await browser.open("test");
-  assert.deepEqual(await restored.evaluate("edits"), [
-    ["input", "unfinished"],
-    ["change", "unfinished"],
+  const state = JSON.parse(
+    await readFile(join(browser.directory("test"), "checkpoint.json")),
+  );
+  assert.deepEqual(
+    state.tabs.map((tab) => tab.groupId),
+    ["default"],
+  );
+  assert.equal((await (await browser.open("test")).status()).tabs.length, 1);
+});
+
+test("browser closes all contexts and the shared engine after a checkpoint error", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  const other = await browser.open("other");
+  session.metadata = { circular: session };
+  await assert.rejects(browser.close(), /circular/i);
+  assert.equal(engine.isConnected(), false);
+  assert.equal(other.control.closed, true);
+  assert.deepEqual(browser.list(), []);
+});
+
+test("shared engine is replaced after disconnection", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  await engine.close();
+  const live = await browser.open("test");
+  assert.notEqual(live.context.browser(), engine);
+  assert.equal(await live.evaluate("42"), 42);
+});
+
+test("opening a closing workspace waits for its checkpoint", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const release = Promise.withResolvers();
+  const save = session.saveState.bind(session);
+  session.saveState = async () => {
+    await release.promise;
+    await save();
+  };
+  const closing = session.close();
+  const opening = browser.open("test");
+  release.resolve();
+  await closing;
+  const live = await opening;
+  assert.notEqual(live.id, session.id);
+  assert.equal(browser.getByKey("test"), live);
+  assert.equal(await live.evaluate("42"), 42);
+});
+
+test(
+  "closing a tab drains a modal navigation with no deadline",
+  { timeout: 10000 },
+  async (t) => {
+    const { session, url } = await fixture(t);
+    const id = await session.newTab();
+    await session.page.route("**/blocked.js", () => {});
+    await session.page.route("**/modal", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<script>alert("waiting")</script><script src="/blocked.js"></script>',
+      }),
+    );
+    const dialog = session.page.waitForEvent("dialog");
+    await session.navigate(url + "/modal", { waitUntil: "none", timeoutMs: 0 });
+    await dialog;
+    await session.closeTab(id, { timeoutMs: 0 });
+    assert.equal((await session.status()).tabs.length, 1);
+  },
+);
+
+test("background tab appearance and viewer coordinates remain independent across restart", async (t) => {
+  const { browser, session, url } = await fixture(t, { isolation: "context" });
+  const first = session.activeTabId;
+  const original = session.viewport;
+  const small = { width: 420, height: 360 };
+  const second = await session.newTab(url, { activate: false });
+  await session.tab(second).resize(small);
+  await session.tab(second).setAppearance("dark");
+  await session.take("viewer");
+  await session.page.evaluate(() =>
+    document.addEventListener(
+      "click",
+      (e) => (window.hit = [e.clientX, e.clientY]),
+    ),
+  );
+  await session.input("viewer", { type: "click", x: 1e6, y: 10 });
+  assert.deepEqual(await session.page.evaluate(() => window.hit), [
+    original.width - 1,
+    10,
   ]);
+  await session.release("viewer");
+  assert.deepEqual((await session.status()).viewport, original);
+  assert.equal(session.colorScheme, "system");
+  await session.close();
+  const workspace = await browser.open("test");
+  for (const [id, viewport, scheme] of [
+    [second, small, "dark"],
+    [first, original, "system"],
+  ]) {
+    await workspace.selectTab(id);
+    assert.deepEqual(workspace.viewport, viewport);
+    assert.equal((await workspace.status()).colorScheme, scheme);
+    assert.deepEqual(await workspace.evaluate("[innerWidth, innerHeight]"), [
+      viewport.width,
+      viewport.height,
+    ]);
+  }
+});
+
+test("changing persisted isolation requires a fresh workspace", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  await session.evaluate("localStorage.proof = 'kept'");
+  await session.close();
+  await assert.rejects(browser.open("test", { isolation: "profile" }), {
+    name: "BrowserInvalidInputError",
+  });
+  const restored = await browser.open("test");
+  assert.equal(await restored.evaluate("localStorage.proof"), "kept");
+  await restored.close();
+  assert.equal(
+    (await browser.open("test", { isolation: "profile", restore: false }))
+      .isolation,
+    "profile",
+  );
 });

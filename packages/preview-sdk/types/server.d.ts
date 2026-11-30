@@ -24,6 +24,7 @@ export type PreviewHttpHandlerOptions = (
   | { token?: string; allowUnauthenticated: true }
 ) & {
   basePath?: string;
+  maxSseBufferBytes?: number;
   maxBodyBytes?: number;
   sseHeartbeatMs?: number;
   corsOrigin?: string;

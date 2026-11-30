@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { PreviewTab } from "./tab.mjs";
 import { BrowserActionError } from "./errors.mjs";
-import { checkUrl, duration, requireInput } from "./actions.mjs";
+import { bounded, checkUrl, duration, requireInput } from "./actions.mjs";
 import { access, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -73,6 +73,7 @@ export class PreviewSession extends EventEmitter {
   #sequence = 0;
   #revision = 0;
   #closingTabs = new Set();
+  #structure = Promise.resolve();
   #active;
   #last;
   #closing;
@@ -88,12 +89,12 @@ export class PreviewSession extends EventEmitter {
     Object.assign(this, {
       context,
       key,
-      viewport,
+      defaultViewport: viewport,
       options,
       id: "preview:" + randomUUID(),
       isolation: options.isolation ?? "profile",
       metadata: options.metadata ?? {},
-      colorScheme: "system",
+      defaultColorScheme: "system",
     });
     this.#groups.set("default", {
       groupId: "default",
@@ -165,6 +166,17 @@ export class PreviewSession extends EventEmitter {
       50,
     ).unref();
   }
+  get viewport() {
+    return this.#active?.viewport ?? this.defaultViewport;
+  }
+  get colorScheme() {
+    return this.#active?.colorScheme ?? this.defaultColorScheme;
+  }
+  #withStructure(run) {
+    const pending = this.#structure.then(run);
+    this.#structure = pending.catch(() => {});
+    return pending;
+  }
   get control() {
     return (this.#active ?? this.#last)?.control;
   }
@@ -219,7 +231,9 @@ export class PreviewSession extends EventEmitter {
     return groupId;
   }
   async createTabGroup(name, { isolated = false } = {}) {
-    const id = await this.#addGroup({ name, isolated });
+    const id = await this.#withStructure(() =>
+      this.#addGroup({ name, isolated }),
+    );
     this.#changed();
     return this.listTabGroups().find((g) => g.groupId === id);
   }
@@ -234,30 +248,38 @@ export class PreviewSession extends EventEmitter {
     await Promise.all(this.#groupTabs(id).map((tab) => tab.resume()));
   }
   async closeTabGroup(id) {
-    const group = this.#groups.get(id);
-    requireInput(group && id !== "default", "Invalid group");
-    const tabs = [...this.#tabs.values()].filter((t) => t.groupId === id);
-    await Promise.allSettled(tabs.map((t) => t.pendingDialog?.dismiss()));
-    if (tabs.length === this.#tabs.size) await this.context.newPage();
-    await Promise.all(tabs.map((t) => t.page.close()));
-    if (group.isolated) await group.context.close();
-    this.#groups.delete(id);
-    this.#changed();
+    return this.#withStructure(async () => {
+      const group = this.#groups.get(id);
+      requireInput(group && id !== "default", "Invalid group");
+      const tabs = this.#groupTabs(id);
+      for (const tab of tabs) this.#closingTabs.add(tab.activeTabId);
+      try {
+        if (this.#closingTabs.size === this.#tabs.size)
+          await this.context.newPage();
+        await joinOperations(
+          tabs.map(async (tab) => {
+            await tab.dismissPendingDialog();
+            await tab.page.close();
+          }),
+        );
+        if (group.isolated) await group.context.close();
+        this.#groups.delete(id);
+        this.#changed();
+      } finally {
+        for (const tab of tabs) this.#closingTabs.delete(tab.activeTabId);
+      }
+    });
   }
   async #activate(tab) {
     if (tab !== this.#active) this.#active?.invalidate();
     this.#active = tab;
     await tab.page.bringToFront();
-    await tab.page.setViewportSize(this.viewport);
-    await tab.page.emulateMedia({
-      colorScheme: this.colorScheme === "system" ? null : this.colorScheme,
-    });
+    await tab.applyAppearance();
     this.#changed();
     return tab.activeTabId;
   }
   async newTab(url, opts = {}) {
-    const group = this.#groups.get(opts.groupId ?? "default");
-    requireInput(group, "Unknown group");
+    const groupId = opts.groupId ?? "default";
     if (url !== undefined) url = await checkUrl(url, this.options);
     requireInput(
       [
@@ -273,17 +295,17 @@ export class PreviewSession extends EventEmitter {
     const { activate = true } = opts;
     requireInput(typeof activate === "boolean", "Invalid activate");
     duration(opts.timeoutMs ?? this.options.timeoutMs);
-    const page = await group.context.newPage();
-    const tab = [...this.#tabs.values()].find((t) => t.page === page);
-    tab.groupId = group.groupId;
-    if (activate && !this.#active?.control.controller)
-      await this.#activate(tab);
-    else {
-      await page.setViewportSize(this.viewport);
-      await page.emulateMedia({
-        colorScheme: this.colorScheme === "system" ? null : this.colorScheme,
-      });
-    }
+    const tab = await this.#withStructure(async () => {
+      const group = this.#groups.get(groupId);
+      requireInput(group, "Unknown group");
+      const page = await group.context.newPage();
+      const created = [...this.#tabs.values()].find((t) => t.page === page);
+      created.groupId = groupId;
+      if (activate && !this.#active?.control.controller)
+        await this.#activate(created);
+      else await created.applyAppearance();
+      return created;
+    });
     await tab.storageObserver;
     if (url !== undefined) await tab.navigate(url, opts);
     this.#changed();
@@ -294,26 +316,42 @@ export class PreviewSession extends EventEmitter {
     return tab.structural(() => this.#activate(tab), opts);
   }
   async closeTab(id, opts) {
-    const tab = this.tab(id);
-    return tab
-      .structural(async () => {
-        if (this.#tabs.size - this.#closingTabs.size <= 1)
-          throw new BrowserActionError(
-            "Cannot close the last remaining tab",
-            "LAST_TAB",
-            { tabId: id },
-          );
-        this.#closingTabs.add(id);
-        try {
-          await tab.pendingDialog?.dismiss();
-          await tab.page.close();
-        } finally {
-          this.#closingTabs.delete(id);
-        }
-      }, opts)
-      .catch((err) => {
-        if (!tab.page.isClosed()) throw err;
-      });
+    const tab = await this.#withStructure(() => {
+      const member = this.tab(id);
+      if (this.#closingTabs.has(id))
+        throw new BrowserActionError("Tab is already closing");
+      if (this.#tabs.size - this.#closingTabs.size <= 1)
+        throw new BrowserActionError(
+          "Cannot close the last remaining tab",
+          "LAST_TAB",
+          { tabId: id },
+        );
+      this.#closingTabs.add(id);
+      return member;
+    });
+    const generation = tab.control.generation;
+    const modalClose = Promise.withResolvers();
+    const authorized = () =>
+      this.#closingTabs.has(id) &&
+      generation === tab.control.generation &&
+      tab.control.agentCanActNow("runner") &&
+      (!tab.paused || opts?.resume);
+    const closeModal = async () => {
+      if (!tab.pendingDialog || !authorized()) return;
+      await tab.dismissPendingDialog();
+      if (authorized()) modalClose.resolve(tab.page.close());
+    };
+    try {
+      const queued = tab.structural(() => tab.page.close(), opts);
+      tab.on("dialog", closeModal);
+      void closeModal();
+      await Promise.race([queued, modalClose.promise]);
+    } catch (error) {
+      if (!tab.page.isClosed()) throw error;
+    } finally {
+      tab.off("dialog", closeModal);
+      this.#closingTabs.delete(id);
+    }
   }
   async parallel(tasks, { maxConcurrency = 4 } = {}) {
     requireInput(
@@ -434,6 +472,8 @@ export class PreviewSession extends EventEmitter {
         return {
           tabId: tab.activeTabId,
           groupId: tab.groupId,
+          viewport: tab.viewport,
+          colorScheme: tab.colorScheme,
           ...doc,
           sessionStorageByOrigin: byOrigin,
         };
@@ -443,15 +483,14 @@ export class PreviewSession extends EventEmitter {
       joinOperations([...this.#tabs.values()].map(captureTab)),
     ]);
     const tabs = documents.filter(Boolean);
-    const { key, isolation, metadata, viewport, colorScheme, activeTabId } =
-      this;
+    const { key, isolation, metadata, activeTabId } = this;
     if (revision !== this.#revision) return;
     await writeJson(dir, "checkpoint.json", {
       key,
       isolation,
       metadata,
-      viewport,
-      colorScheme,
+      viewport: this.defaultViewport,
+      colorScheme: this.defaultColorScheme,
       activeTabId,
       groups,
       tabs,
@@ -470,7 +509,7 @@ export class PreviewSession extends EventEmitter {
   async initialize(state) {
     if (state) {
       this.metadata = state.metadata;
-      this.colorScheme = state.colorScheme;
+      this.defaultColorScheme = state.colorScheme ?? "system";
       await joinOperations(
         state.groups
           .filter((g) => g.groupId !== "default")
@@ -483,22 +522,46 @@ export class PreviewSession extends EventEmitter {
       );
       const restored = await Promise.all(
         state.tabs.map(async (data) => {
-          const group = this.#groups.get(data.groupId);
-          const page = await group.context.newPage();
-          const tab = [...this.#tabs.values()].find((t) => t.page === page);
-          this.#tabs.delete(tab.activeTabId);
-          tab.restoreId(data.tabId);
-          this.#tabs.set(data.tabId, tab);
-          tab.groupId = data.groupId;
-          await page.emulateMedia({
-            colorScheme:
-              this.colorScheme === "system" ? null : this.colorScheme,
-          });
-          await preloadStorage(tab, data);
-          if (data.url !== "about:blank") {
+          const group =
+            this.#groups.get(data.groupId) ?? this.#groups.get("default");
+          const allocate = async () => {
+            const page = await group.context.newPage();
+            const tab = [...this.#tabs.values()].find((t) => t.page === page);
+            this.#tabs.delete(tab.activeTabId);
+            tab.restoreId(data.tabId);
+            this.#tabs.set(data.tabId, tab);
+            tab.groupId = group.groupId;
+            tab.viewport = this.options.viewport
+              ? this.defaultViewport
+              : (data.viewport ?? this.defaultViewport);
+            tab.colorScheme = data.colorScheme ?? this.defaultColorScheme;
+            await tab.applyAppearance();
+            return tab;
+          };
+          let tab = await allocate();
+          const page = tab.page;
+          const dismiss = () => void tab.dismissPendingDialog();
+          page.on("dialog", dismiss);
+          const timeout = Math.min(this.options.timeoutMs || 15000, 15000);
+          const restore = async () => {
+            await preloadStorage(tab, data);
+            if (data.url === "about:blank") return;
             const target = await checkUrl(data.url, this.options);
-            await page.goto(target, { waitUntil: "domcontentloaded" });
+            await page.goto(target, { waitUntil: "domcontentloaded", timeout });
             await page.evaluate(restoreDocument, data);
+          };
+          try {
+            await bounded(restore(), timeout);
+          } catch (error) {
+            this.emit("restoreError", {
+              tabId: data.tabId,
+              url: data.url,
+              error,
+            });
+            await page.close();
+            tab = await allocate();
+          } finally {
+            page.off("dialog", dismiss);
           }
           return tab;
         }),
@@ -518,7 +581,10 @@ export class PreviewSession extends EventEmitter {
     this.#ready = true;
   }
   close() {
-    if (!this.#closing) this.#closing = this.#shutdown();
+    if (!this.#closing) {
+      this.#closing = this.#shutdown();
+      this.options.onClosing?.(this.#closing);
+    }
     return this.#closing;
   }
   async #shutdown() {

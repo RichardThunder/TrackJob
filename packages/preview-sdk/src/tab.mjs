@@ -48,6 +48,8 @@ export class PreviewTab extends EventEmitter {
     this.workspace = workspace;
     this.context = page.context();
     this.groupId = groupId;
+    this.viewport = workspace.defaultViewport;
+    this.colorScheme = workspace.defaultColorScheme;
     this.control = new SessionControl("runner", () => {
       invalidate(this.#active);
       this.#state();
@@ -64,11 +66,15 @@ export class PreviewTab extends EventEmitter {
   get options() {
     return this.workspace.options;
   }
-  get viewport() {
-    return this.workspace.viewport;
+  async applyAppearance() {
+    await this.page.setViewportSize(this.viewport);
+    await this.page.emulateMedia({
+      colorScheme: this.colorScheme === "system" ? null : this.colorScheme,
+    });
   }
-  get colorScheme() {
-    return this.workspace.colorScheme;
+  async dismissPendingDialog() {
+    if (this.pendingDialog)
+      await this.#dialog({ accept: false }).catch(() => {});
   }
   get refSequence() {
     return this.workspace.refSequence;
@@ -350,7 +356,7 @@ export class PreviewTab extends EventEmitter {
     return this.agent(async (page) => {
       const viewport = resolveViewport(size);
       await page.setViewportSize(viewport);
-      this.workspace.viewport = viewport;
+      this.viewport = viewport;
       await this.#cast.refresh();
       return viewport;
     }, opts);
@@ -364,7 +370,7 @@ export class PreviewTab extends EventEmitter {
       await page.emulateMedia({
         colorScheme: scheme === "system" ? null : scheme,
       });
-      this.workspace.colorScheme = scheme;
+      this.colorScheme = scheme;
     }, opts);
   }
   async #dialog({ accept = true, promptText, tabId } = {}) {
