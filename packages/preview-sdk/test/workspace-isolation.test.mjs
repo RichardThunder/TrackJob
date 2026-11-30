@@ -547,3 +547,38 @@ test("browser.close() started from session:close retains an unwinding checkpoint
   await assert.rejects(browserShutdown, /circular/i);
   assert.equal(engine.isConnected(), false);
 });
+
+test("browser.close() retains unwinding checkpoint error while another workspace is opening", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  const originalNewContext = engine.newContext;
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  engine.newContext = async function (...args) {
+    engine.newContext = originalNewContext;
+    entered.resolve();
+    await gate.promise;
+    return originalNewContext.apply(this, args);
+  };
+
+  const openingB = browser.open("workspace-b", { isolation: "context" });
+  await entered.promise;
+
+  session.metadata = { circular: session };
+  let shutdowns = [];
+  browser.once("session:close", () => {
+    shutdowns = [browser.close(), browser.close()];
+  });
+
+  await assert.rejects(session.close(), /circular/i);
+  assert.equal(shutdowns.length, 2);
+
+  gate.resolve();
+  await openingB;
+
+  for (const shutdown of shutdowns) {
+    await assert.rejects(shutdown, /circular/i);
+  }
+  assert.equal(browser.list().length, 0);
+  assert.equal(engine.isConnected(), false);
+});

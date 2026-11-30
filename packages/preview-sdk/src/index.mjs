@@ -32,6 +32,7 @@ export class PreviewBrowser extends EventEmitter {
   #byKey = new Map();
   #engine;
   #closing = new Map();
+  #shutdownClosings;
   #closed = false;
   #shutdownPromise;
   #maintenance = new Map();
@@ -165,6 +166,7 @@ export class PreviewBrowser extends EventEmitter {
           });
           void tracked.catch(() => {});
           this.#closing.set(key, tracked);
+          this.#shutdownClosings?.add(tracked);
         },
       });
       await session.initialize(state);
@@ -310,31 +312,43 @@ export class PreviewBrowser extends EventEmitter {
   }
   async #shutdownAll() {
     this.#closed = true;
+    const observedClosings = new Set(this.#closing.values());
+    this.#shutdownClosings = observedClosings;
     let failure;
     const attempted = new Set();
     try {
       while (true) {
-        if (this.#opening.size) {
-          await Promise.allSettled(this.#opening.values());
-        }
         const pending = [];
+        for (const closing of observedClosings) {
+          if (attempted.has(closing)) continue;
+          attempted.add(closing);
+          pending.push(closing);
+        }
         for (const session of this.list()) {
           if (attempted.has(session)) continue;
           attempted.add(session);
           pending.push(session.close());
         }
-        for (const closing of this.#closing.values()) {
+        for (const closing of observedClosings) {
           if (attempted.has(closing)) continue;
           attempted.add(closing);
           pending.push(closing);
         }
-        if (!pending.length && !this.#opening.size) break;
-        if (pending.length) {
-          const results = await Promise.allSettled(pending);
-          failure ??= results.find((result) => result.status === "rejected");
-        }
+        const opening = [...this.#opening.values()].filter(
+          (openPromise) => !attempted.has(openPromise),
+        );
+        for (const openPromise of opening) attempted.add(openPromise);
+        if (!pending.length && !opening.length) break;
+        const [closeResults] = await Promise.all([
+          pending.length ? Promise.allSettled(pending) : [],
+          opening.length ? Promise.allSettled(opening) : null,
+        ]);
+        failure ??= closeResults.find((result) => result.status === "rejected");
       }
     } finally {
+      if (this.#shutdownClosings === observedClosings) {
+        this.#shutdownClosings = undefined;
+      }
       const engine = this.#engine;
       this.#engine = undefined;
       try {
