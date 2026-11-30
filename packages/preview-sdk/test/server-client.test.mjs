@@ -556,6 +556,43 @@ test("slow SSE subscribers are removed before the next console write", async () 
   assert.equal(res.listenerCount("close"), 0);
 });
 
+test("SSE projected buffer cap blocks oversized events before writing", async () => {
+  const { EventEmitter } = await import("node:events");
+  const session = Object.assign(new EventEmitter(), {
+    status: async () => ({}),
+    control: { assertOpen() {} },
+  });
+  const req = Object.assign(new EventEmitter(), {
+    method: "GET",
+    url: "/sessions/id/events",
+    headers: {},
+  });
+  const messages = [];
+  const res = Object.assign(new EventEmitter(), {
+    writableLength: 0,
+    setHeader() {},
+    writeHead() {},
+    write(message) {
+      messages.push(message);
+      this.writableLength += Buffer.byteLength(message);
+    },
+    destroy() {
+      this.destroyed = true;
+    },
+  });
+  const handler = createPreviewHttpHandler(
+    { get: () => session },
+    { allowUnauthenticated: true, maxSseBufferBytes: 64 },
+  );
+  await handler(req, res);
+  assert.equal(messages.length, 1);
+  session.emit("console", { text: "x".repeat(4000) });
+  assert.equal(res.destroyed, true);
+  assert.equal(messages.length, 1);
+  assert.ok(res.writableLength <= 64);
+  assert.deepEqual(session.eventNames(), []);
+});
+
 test("container healthcheck uses the preview port and normalized base path", async (t) => {
   const { service } = await setup(t);
   const { exec } = await import("node:child_process");

@@ -87,12 +87,8 @@ async function streamEvents(
     Connection: "keep-alive",
     "X-Accel-Buffering": "no",
   });
-  function emit(name, data) {
-    res.write(
-      "event: " + name + "\ndata: " + JSON.stringify(data ?? null) + "\n\n",
-    );
-  }
-
+  const formatEvent = (name, data) =>
+    "event: " + name + "\ndata: " + JSON.stringify(data ?? null) + "\n\n";
   const events = [
     "state",
     "dialog",
@@ -104,36 +100,45 @@ async function streamEvents(
   ];
   if (query.get("frames") === "1") events.push("frame");
   const viewer = query.get("viewer");
-  const timer = setInterval(() => {
-    if (overflow()) return;
-    if (!res.writableNeedDrain) res.write(": ping\n\n");
-    if (viewer && session.control.controller === viewer)
-      session.renewViewerLease(viewer);
-  }, interval).unref();
   const listeners = new Map();
+  let timer;
   function cleanup() {
     clearInterval(timer);
     for (const [name, fn] of listeners) session.off(name, fn);
     req.off("close", cleanup);
     res.off("close", cleanup);
   }
-  function overflow() {
-    if (!res.destroyed && res.writableLength <= maxSseBufferBytes) return false;
-    cleanup();
-    res.destroy();
+  function writeChunk(chunk, { skippable = false } = {}) {
+    if (res.destroyed || res.writableLength > maxSseBufferBytes) {
+      cleanup();
+      res.destroy();
+      return false;
+    }
+    if (skippable && res.writableNeedDrain) return true;
+    if (res.writableLength + Buffer.byteLength(chunk) > maxSseBufferBytes) {
+      cleanup();
+      res.destroy();
+      return false;
+    }
+    res.write(chunk);
     return true;
   }
-  if (overflow()) return;
-  emit("status", status);
+  if (!writeChunk(formatEvent("status", status))) return;
+  timer = setInterval(() => {
+    if (!writeChunk(": ping\n\n", { skippable: true })) return;
+    if (viewer && session.control.controller === viewer)
+      session.renewViewerLease(viewer);
+  }, interval).unref();
   for (const name of events) {
     const fn = (data) => {
-      if (name !== "close" && overflow()) return;
-      if (name === "frame" && res.writableNeedDrain) return;
-      emit(name, data);
+      const payload = formatEvent(name, data);
       if (name === "close") {
+        const wrote = writeChunk(payload);
         cleanup();
-        res.end();
+        if (wrote && !res.destroyed) res.end();
+        return;
       }
+      writeChunk(payload, { skippable: name === "frame" });
     };
     listeners.set(name, fn);
     session.on(name, fn);

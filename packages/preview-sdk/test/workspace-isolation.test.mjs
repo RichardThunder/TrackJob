@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -410,4 +411,71 @@ test("changing persisted isolation requires a fresh workspace", async (t) => {
       .isolation,
     "profile",
   );
+});
+
+test("paused closeTab rejects immediately without waiting behind a modal", async (t) => {
+  const { session, url } = await fixture(t, { isolation: "context" });
+  const extra = await session.newTab(url);
+  await session.tab(extra).handoff();
+  const dialog = once(session, "dialog");
+  void session.tab(extra).page.evaluate("setTimeout(() => alert('paused'), 0)");
+  await dialog;
+  const started = performance.now();
+  await assert.rejects(session.closeTab(extra, { timeoutMs: 0 }), {
+    code: "SESSION_PAUSED",
+  });
+  assert.ok(performance.now() - started < 500);
+  await session.handleDialog({ tabId: extra, accept: true, resume: true });
+  await session.closeTab(extra);
+});
+
+test("expired closeTab does not close the page when a late modal arrives", async (t) => {
+  const { session, url } = await fixture(t, { isolation: "context" });
+  const extra = await session.newTab(url);
+  const gate = Promise.withResolvers();
+  const blocker = assert.rejects(
+    session.tab(extra).agent(() => gate.promise, { timeoutMs: 0 }),
+    { code: "DIALOG_PENDING" },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  await assert.rejects(session.closeTab(extra, { timeoutMs: 50 }), {
+    name: "TimeoutError",
+  });
+  assert.ok(performance.now() - started < 500);
+  const dialog = once(session, "dialog");
+  void session.tab(extra).page.evaluate("setTimeout(() => alert('late'), 150)");
+  await dialog;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(session.tab(extra).page.isClosed(), false);
+  await session.tab(extra).dismissPendingDialog();
+  gate.resolve();
+  await blocker;
+  await session.closeTab(extra);
+});
+
+test("concurrent browser.close() calls await the same engine shutdown", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  const gate = Promise.withResolvers();
+  const realClose = engine.close.bind(engine);
+  let closeStarted = false;
+  engine.close = async () => {
+    closeStarted = true;
+    await gate.promise;
+    return realClose();
+  };
+  let secondResolved = false;
+  const first = browser.close();
+  while (!closeStarted) await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = browser.close().then(() => {
+    secondResolved = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondResolved, false);
+  assert.equal(engine.isConnected(), true);
+  gate.resolve();
+  await Promise.all([first, second]);
+  assert.equal(secondResolved, true);
+  assert.equal(engine.isConnected(), false);
 });

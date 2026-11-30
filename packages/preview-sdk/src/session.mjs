@@ -1,7 +1,11 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { PreviewTab } from "./tab.mjs";
-import { BrowserActionError } from "./errors.mjs";
+import {
+  BrowserActionError,
+  BrowserControlInterrupted,
+  BrowserSessionPausedError,
+} from "./errors.mjs";
 import { bounded, checkUrl, duration, requireInput } from "./actions.mjs";
 import { access, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -316,8 +320,16 @@ export class PreviewSession extends EventEmitter {
     return tab.structural(() => this.#activate(tab), opts);
   }
   async closeTab(id, opts) {
+    const timeoutMs = duration(opts?.timeoutMs ?? this.options.timeoutMs);
     const tab = await this.#withStructure(() => {
       const member = this.tab(id);
+      member.control.assertOpen();
+      if (member.control.controller !== null)
+        throw new BrowserControlInterrupted({
+          message: "A human controls this tab.",
+          reason: "humanControl",
+        });
+      if (member.paused && !opts?.resume) throw new BrowserSessionPausedError();
       if (this.#closingTabs.has(id))
         throw new BrowserActionError("Tab is already closing");
       if (this.#tabs.size - this.#closingTabs.size <= 1)
@@ -330,8 +342,12 @@ export class PreviewSession extends EventEmitter {
       return member;
     });
     const generation = tab.control.generation;
+    const deadline = timeoutMs ? performance.now() + timeoutMs : Infinity;
+    let active = true;
     const modalClose = Promise.withResolvers();
     const authorized = () =>
+      active &&
+      performance.now() < deadline &&
       this.#closingTabs.has(id) &&
       generation === tab.control.generation &&
       tab.control.agentCanActNow("runner") &&
@@ -341,14 +357,23 @@ export class PreviewSession extends EventEmitter {
       await tab.dismissPendingDialog();
       if (authorized()) modalClose.resolve(tab.page.close());
     };
+    const queued = tab.structural(
+      () => {
+        if (!authorized()) return;
+        return tab.page.close();
+      },
+      { ...opts, timeoutMs },
+    );
+    // Avoid unhandled rejections if modalClose or the shared timeout settles first.
+    void queued.catch(() => {});
     try {
-      const queued = tab.structural(() => tab.page.close(), opts);
       tab.on("dialog", closeModal);
       void closeModal();
-      await Promise.race([queued, modalClose.promise]);
+      await bounded(Promise.race([queued, modalClose.promise]), timeoutMs);
     } catch (error) {
       if (!tab.page.isClosed()) throw error;
     } finally {
+      active = false;
       tab.off("dialog", closeModal);
       this.#closingTabs.delete(id);
     }

@@ -33,6 +33,7 @@ export class PreviewBrowser extends EventEmitter {
   #engine;
   #closing = new Map();
   #closed = false;
+  #shutdownPromise;
   #maintenance = new Map();
   #opening = new Map();
 
@@ -301,15 +302,23 @@ export class PreviewBrowser extends EventEmitter {
       if (!session) throw new BrowserSessionNotFoundError(id);
       return session.close();
     }
+    this.#shutdownPromise ??= this.#shutdownAll().finally(() => {
+      this.#shutdownPromise = undefined;
+    });
+    return this.#shutdownPromise;
+  }
+  async #shutdownAll() {
     this.#closed = true;
     let failure;
     try {
-      await Promise.allSettled(this.#opening.values());
-      const results = await Promise.allSettled(
-        this.list().map((session) => session.close()),
-      );
-      failure = results.find((result) => result.status === "rejected");
-      await Promise.all(this.#closing.values());
+      while (this.#opening.size || this.#byId.size || this.#closing.size) {
+        await Promise.allSettled(this.#opening.values());
+        const results = await Promise.allSettled([
+          ...this.list().map((session) => session.close()),
+          ...this.#closing.values(),
+        ]);
+        failure ??= results.find((result) => result.status === "rejected");
+      }
     } finally {
       const engine = this.#engine;
       this.#engine = undefined;
