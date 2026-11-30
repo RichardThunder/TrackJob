@@ -1,0 +1,9 @@
+node_modules
+test
+examples
+profiles
+uploads
+.git
+*.tgz
+.DS_Store
+.env
