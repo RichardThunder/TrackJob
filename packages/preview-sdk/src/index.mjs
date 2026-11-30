@@ -310,14 +310,28 @@ export class PreviewBrowser extends EventEmitter {
   async #shutdownAll() {
     this.#closed = true;
     let failure;
+    const attempted = new Set();
     try {
-      while (this.#opening.size || this.#byId.size || this.#closing.size) {
-        await Promise.allSettled(this.#opening.values());
-        const results = await Promise.allSettled([
-          ...this.list().map((session) => session.close()),
-          ...this.#closing.values(),
-        ]);
-        failure ??= results.find((result) => result.status === "rejected");
+      while (true) {
+        if (this.#opening.size) {
+          await Promise.allSettled(this.#opening.values());
+        }
+        const pending = [];
+        for (const session of this.list()) {
+          if (attempted.has(session)) continue;
+          attempted.add(session);
+          pending.push(session.close());
+        }
+        for (const closing of this.#closing.values()) {
+          if (attempted.has(closing)) continue;
+          attempted.add(closing);
+          pending.push(closing);
+        }
+        if (!pending.length && !this.#opening.size) break;
+        if (pending.length) {
+          const results = await Promise.allSettled(pending);
+          failure ??= results.find((result) => result.status === "rejected");
+        }
       }
     } finally {
       const engine = this.#engine;

@@ -479,3 +479,57 @@ test("concurrent browser.close() calls await the same engine shutdown", async (t
   assert.equal(secondResolved, true);
   assert.equal(engine.isConnected(), false);
 });
+
+test("browser.close() closes shared engine once even if session close rejects without emitting close", async (t) => {
+  const { browser, session } = await fixture(t, { isolation: "context" });
+  const engine = session.context.browser();
+  let calls = 0;
+  const failing = Promise.reject(new Error("disposal boom"));
+  void failing.catch(() => {});
+  session.close = () => {
+    calls++;
+    return failing;
+  };
+  await assert.rejects(browser.close(), /disposal boom/);
+  assert.equal(calls, 1);
+  assert.equal(engine.isConnected(), false);
+});
+
+test("closeTab checks pause and shared deadline before structural queue releases", async (t) => {
+  const { session, url } = await fixture(t, { isolation: "context" });
+  const group = await session.createTabGroup("busy", { isolated: true });
+  const groupTab = await session.newTab(url, { groupId: group.groupId });
+  const pausedTab = await session.newTab(url);
+  const timedTab = await session.newTab(url);
+  await session.tab(pausedTab).handoff();
+
+  const gate = Promise.withResolvers();
+  const realClose = session.tab(groupTab).page.close.bind(session.tab(groupTab).page);
+  let holdStarted = false;
+  session.tab(groupTab).page.close = async () => {
+    holdStarted = true;
+    await gate.promise;
+    return realClose();
+  };
+
+  const groupClose = session.closeTabGroup(group.groupId);
+  while (!holdStarted) await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const pauseStart = performance.now();
+  await assert.rejects(session.closeTab(pausedTab, { timeoutMs: 0 }), {
+    code: "SESSION_PAUSED",
+  });
+  assert.ok(performance.now() - pauseStart < 100);
+
+  const timeoutStart = performance.now();
+  await assert.rejects(session.closeTab(timedTab, { timeoutMs: 25 }), {
+    name: "TimeoutError",
+  });
+  assert.ok(performance.now() - timeoutStart < 150);
+
+  gate.resolve();
+  await groupClose;
+  assert.equal(session.tab(timedTab).page.isClosed(), false);
+  await session.closeTab(pausedTab, { resume: true });
+  await session.closeTab(timedTab);
+});
