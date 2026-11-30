@@ -10,9 +10,76 @@ Embed a Chromium session that an automation runner and a human can operate in tu
 
 ### Installation and Chromium
 
-Use Node.js 22 or later. From the SDK source directory, run `npm ci` and `npm pack`. In the consuming project run `npm install /path/to/trackjob-preview-sdk-0.1.0.tgz`, then `npx playwright install chromium`. For a headless-only installation use `npx playwright install --only-shell chromium`. To use an existing compatible browser, set `launchOptions: { executablePath: "/absolute/path/to/chromium" }` on the browser host.
+Use Node.js 22 or later. Choose one installation method in the consuming project:
+
+```sh
+npm install github:RichardThunder/preview-sdk
+# From a release tarball built with npm ci && npm pack in the SDK checkout:
+npm install /path/to/trackjob-preview-sdk-0.2.0.tgz
+# From npm once version 0.2.0 is published:
+npm install trackjob-preview-sdk@0.2.0
+```
+
+On the browser host, run `npx playwright install chromium`. For a headless-only installation use `npx playwright install --only-shell chromium`. To use an existing compatible browser, set `launchOptions: { executablePath: "/absolute/path/to/chromium" }` on the browser host.
 
 All three entry points publish ESM and TypeScript declarations. For TypeScript use NodeNext module resolution and current Node ambient types in the consuming project. The remote client needs fetch and Buffer. Only the host launches Chromium.
+
+### Standalone CLI
+
+Set `PREVIEW_TOKEN` to a secret shared with your clients. In the consuming project run `npx preview-sdk-server`. From the SDK checkout run `npm ci`, install Chromium, then run `npm start`. The CLI prints one JSON line with the listening URL, isolation mode and absolute profile directory. SIGTERM and SIGINT close the HTTP listener and browser sessions.
+
+Flags override environment variables. When two variables appear, the first takes precedence.
+
+| Flag | Environment | Default or meaning |
+| --- | --- | --- |
+| `--host` | `PREVIEW_HOST`, `HOST` | `127.0.0.1` |
+| `--port` | `PREVIEW_PORT`, `PORT` | 8003. Use 0 to choose an available port. |
+| `--token` | `PREVIEW_TOKEN` | Required unless unauthenticated access is enabled. |
+| `--allow-unauthenticated` | `PREVIEW_ALLOW_UNAUTHENTICATED` | Disabled. Set to 1 or true to enable. |
+| `--profile-root` | `PREVIEW_PROFILE_ROOT` | `./profiles` |
+| `--upload-root` | `PREVIEW_UPLOAD_ROOT` | Optional directory for permitted upload files. |
+| `--base-path` | `PREVIEW_BASE_PATH` | Empty. Prefix for all routes, including health. |
+| `--allowed-origins` | `PREVIEW_ALLOWED_ORIGINS` | Optional comma-separated navigation origins. |
+| `--isolation` | `PREVIEW_ISOLATION` | `profile` or `context`. Defaults to `profile`. |
+| `--chromium` | `PREVIEW_SDK_CHROMIUM`, `PREVIEW_CHROMIUM` | Playwright-managed executable by default. |
+| `--cors-origin` | `PREVIEW_CORS_ORIGIN` | Optional origin for browser clients. |
+| `--max-body-bytes` | `PREVIEW_MAX_BODY_BYTES` | 262144 bytes |
+| `--sse-heartbeat-ms` | `PREVIEW_SSE_HEARTBEAT_MS` | 15000 ms |
+| `--timeout-ms` | `PREVIEW_TIMEOUT_MS` | 20000 ms |
+| `--viewer-timeout-ms` | `PREVIEW_VIEWER_TIMEOUT_MS` | 25000 ms |
+| `--help`, `-h` | — | Print usage. |
+| `--version`, `-v` | — | Print package version. |
+
+### Standalone Docker server
+
+From the SDK checkout with `PREVIEW_TOKEN` exported, build and start a server with persistent profiles and a loopback port:
+
+```sh
+docker build -t preview-sdk:0.2.0 .
+docker run --rm --init --shm-size=512m -p 127.0.0.1:8003:8003 \
+  -e PREVIEW_TOKEN -v preview-profiles:/data/profiles preview-sdk:0.2.0
+```
+
+Alternatively, run `docker compose up --build -d` from the same directory. Compose publishes port 8003 on the host by default. Set `PREVIEW_PORT` to change the published port. The image runs as the node user and restricts uploads to `/data/uploads`. To provide files, enable the read-only upload mount in the Compose file.
+
+Check the public health endpoint and open an authenticated session from a project with the SDK installed:
+
+```sh
+curl -fsS "http://127.0.0.1:${PREVIEW_PORT:-8003}/health"
+node --input-type=module <<'JS'
+import { PreviewClient } from "trackjob-preview-sdk/client";
+const client = new PreviewClient({
+  baseUrl: "http://127.0.0.1:" + (process.env.PREVIEW_PORT || 8003),
+  token: process.env.PREVIEW_TOKEN,
+});
+const session = await client.open("docker-demo");
+try {
+  console.log(await session.evaluate("document.title"));
+} finally {
+  await session.close();
+}
+JS
+```
 
 ### Quick start · in process
 

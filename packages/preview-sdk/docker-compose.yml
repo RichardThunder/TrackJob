@@ -1,0 +1,17 @@
+services:
+  preview:
+    build: .
+    init: true
+    restart: unless-stopped
+    shm_size: "512mb"
+    ports:
+      - "${PREVIEW_PORT:-8003}:8003"
+    environment:
+      PREVIEW_TOKEN: ${PREVIEW_TOKEN:?Set PREVIEW_TOKEN}
+      PREVIEW_ISOLATION: ${PREVIEW_ISOLATION:-profile}
+    volumes:
+      - preview-profiles:/data/profiles
+      # - ./uploads:/data/uploads:ro
+
+volumes:
+  preview-profiles:

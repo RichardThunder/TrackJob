@@ -1,6 +1,6 @@
 {
   "name": "trackjob-preview-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Embeddable Chromium sessions and human handoff adapted from T3 Code Preview",
   "license": "MIT",
   "type": "module",
@@ -22,16 +22,42 @@
     }
   },
   "files": [
+    "bin",
     "src",
     "types",
     "LICENSE",
     "README.md"
   ],
   "dependencies": {
-    "playwright": "1.58.2"
+    "playwright": "^1.58.2"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "start": "node ./bin/preview-sdk-server.mjs"
   },
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "author": "RichardThunder",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RichardThunder/preview-sdk.git"
+  },
+  "homepage": "https://github.com/RichardThunder/preview-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/RichardThunder/preview-sdk/issues"
+  },
+  "keywords": [
+    "playwright",
+    "chromium",
+    "browser-automation",
+    "human-in-the-loop",
+    "handoff",
+    "screencast",
+    "sdk",
+    "workspaces",
+    "sse",
+    "t3-code"
+  ],
+  "bin": {
+    "preview-sdk-server": "./bin/preview-sdk-server.mjs"
+  }
 }

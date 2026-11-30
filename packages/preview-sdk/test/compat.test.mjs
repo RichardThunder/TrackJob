@@ -3,12 +3,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixtureSite } from "./fixture.mjs";
 
 test("legacy runner operations and human viewer use the SDK together", async (t) => {
+  const legacyServerPath = fileURLToPath(new URL("../../../local_runner/preview_server.mjs", import.meta.url));
+  try {
+    await access(legacyServerPath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    t.skip("TrackJob host runner not present in standalone repository");
+    return;
+  }
   const { url, uploadRoot, dir, executablePath } = await fixtureSite(t);
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -18,11 +27,7 @@ test("legacy runner operations and human viewer use the SDK together", async (t)
   const token = "legacy-test-token";
   const child = spawn(
     process.execPath,
-    [
-      fileURLToPath(
-        new URL("../../../local_runner/preview_server.mjs", import.meta.url),
-      ),
-    ],
+    [legacyServerPath],
     {
       env: {
         ...process.env,
